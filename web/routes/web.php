@@ -1,6 +1,22 @@
 <?php
 
 use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\OwnerSessionController;
+
+Route::get('/owner/login', [OwnerSessionController::class, 'create'])
+    ->name('login');
+
+Route::post('/owner/login', [OwnerSessionController::class, 'store'])
+    ->middleware('throttle:5,1')
+    ->name('owner.login.store');
+
+Route::middleware('auth')->group(function () {
+    Route::get('/owner/orders', [OwnerSessionController::class, 'orders'])
+        ->name('owner.orders');
+
+    Route::post('/owner/logout', [OwnerSessionController::class, 'destroy'])
+        ->name('owner.logout');
+});
 
 Route::get('/', function () {
     return view('welcome');
