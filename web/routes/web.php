@@ -1,7 +1,15 @@
 <?php
 
-use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\CatalogController;
 use App\Http\Controllers\OwnerSessionController;
+use Illuminate\Support\Facades\Route;
+
+Route::get('/', function () {
+    return view('welcome');
+});
+
+Route::get('/catalog', [CatalogController::class, 'index'])
+    ->name('catalog.index');
 
 Route::get('/owner/login', [OwnerSessionController::class, 'create'])
     ->name('login');
@@ -16,10 +24,6 @@ Route::middleware('auth')->group(function () {
 
     Route::post('/owner/logout', [OwnerSessionController::class, 'destroy'])
         ->name('owner.logout');
-});
-
-Route::get('/', function () {
-    return view('welcome');
 });
 
 if (app()->environment('local')) {
