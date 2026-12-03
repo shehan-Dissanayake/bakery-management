@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Customer orders</title>
+</head>
+<body>
+    <main>
+        <h1>Customer orders</h1>
+
+        <form method="POST" action="{{ route('owner.logout') }}">
+            @csrf
+            <button type="submit">Sign out</button>
+        </form>
+
+        @if ($orders->isEmpty())
+            <p>No customer orders yet.</p>
+        @else
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">Reference</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Submitted at</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach ($orders as $order)
+                        <tr>
+                            <td>{{ $order->order_reference }}</td>
+                            <td>{{ $order->status }}</td>
+                            <td>{{ $order->submitted_at }}</td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+
+            {{ $orders->links() }}
+        @endif
+    </main>
+</body>
+</html>
