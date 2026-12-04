@@ -56,6 +56,62 @@ class OwnerSessionController extends Controller
         return view('owner.orders', ['orders' => $orders]);
     }
 
+    public function orderDetails(Request $request, string $order_reference): View
+    {
+        $user = $request->user();
+
+        abort_unless($user->role === 'BUSINESS_OWNER' && $user->is_active, 403);
+
+        $order = DB::table('customer_orders')
+            ->where('order_reference', $order_reference)
+            ->first([
+                'order_id',
+                'order_reference',
+                'status',
+                'submitted_at',
+                'customer_name',
+                'customer_phone',
+            ]);
+
+        abort_if($order === null, 404);
+
+        $totalMinorUnits = '0';
+        $lines = DB::table('customer_order_lines as l')
+            ->join('product_variants as v', 'v.variant_id', '=', 'l.variant_id')
+            ->join('products as p', 'p.product_id', '=', 'v.product_id')
+            ->where('l.order_id', $order->order_id)
+            ->orderBy('l.order_line_id')
+            ->get([
+                'p.name as product_name',
+                'v.weight_grams',
+                'l.quantity_ordered',
+                'l.selling_unit_price',
+            ])
+            ->map(function ($line) use (&$totalMinorUnits) {
+                $unitPriceMinorUnits = $this->toMinorUnits((string) $line->selling_unit_price);
+                $lineTotalMinorUnits = $this->multiplyMinorUnits(
+                    $unitPriceMinorUnits,
+                    (int) $line->quantity_ordered,
+                );
+                $weight = (string) $line->weight_grams;
+
+                $line->formatted_unit_price = $this->formatMinorUnits($unitPriceMinorUnits);
+                $line->formatted_line_total = $this->formatMinorUnits($lineTotalMinorUnits);
+                $line->formatted_weight = str_contains($weight, '.')
+                    ? rtrim(rtrim($weight, '0'), '.')
+                    : $weight;
+                $totalMinorUnits = $this->addMinorUnits($totalMinorUnits, $lineTotalMinorUnits);
+
+                return $line;
+            });
+
+        return view('owner.order-details', [
+            'order' => $order,
+            'lines' => $lines,
+            'formatted_order_total' => $this->formatMinorUnits($totalMinorUnits),
+        ]);
+    }
+
     public function destroy(Request $request): RedirectResponse
     {
         Auth::logout();
@@ -64,5 +120,76 @@ class OwnerSessionController extends Controller
         $request->session()->regenerateToken();
 
         return redirect()->route('login');
+    }
+
+    private function toMinorUnits(string $amount): string
+    {
+        if (! preg_match('/\A([0-9]+)(?:\.([0-9]{1,2}))?\z/', $amount, $matches)) {
+            throw new \UnexpectedValueException('Stored order price is not a valid decimal amount.');
+        }
+
+        $whole = ltrim($matches[1], '0');
+        $fraction = str_pad($matches[2] ?? '', 2, '0');
+        $minorUnits = ltrim(($whole === '' ? '0' : $whole).$fraction, '0');
+
+        return $minorUnits === '' ? '0' : $minorUnits;
+    }
+
+    private function multiplyMinorUnits(string $minorUnits, int $quantity): string
+    {
+        $carry = 0;
+        $product = '';
+
+        for ($index = strlen($minorUnits) - 1; $index >= 0; $index--) {
+            $digitProduct = ((int) $minorUnits[$index] * $quantity) + $carry;
+            $product = (string) ($digitProduct % 10).$product;
+            $carry = intdiv($digitProduct, 10);
+        }
+
+        while ($carry > 0) {
+            $product = (string) ($carry % 10).$product;
+            $carry = intdiv($carry, 10);
+        }
+
+        $product = ltrim($product, '0');
+
+        return $product === '' ? '0' : $product;
+    }
+
+    private function addMinorUnits(string $left, string $right): string
+    {
+        $leftIndex = strlen($left) - 1;
+        $rightIndex = strlen($right) - 1;
+        $carry = 0;
+        $sum = '';
+
+        while ($leftIndex >= 0 || $rightIndex >= 0 || $carry > 0) {
+            $digitSum = $carry;
+
+            if ($leftIndex >= 0) {
+                $digitSum += (int) $left[$leftIndex--];
+            }
+
+            if ($rightIndex >= 0) {
+                $digitSum += (int) $right[$rightIndex--];
+            }
+
+            $sum = (string) ($digitSum % 10).$sum;
+            $carry = intdiv($digitSum, 10);
+        }
+
+        $sum = ltrim($sum, '0');
+
+        return $sum === '' ? '0' : $sum;
+    }
+
+    private function formatMinorUnits(string $minorUnits): string
+    {
+        $minorUnits = str_pad($minorUnits, 3, '0', STR_PAD_LEFT);
+        $whole = substr($minorUnits, 0, -2);
+        $fraction = substr($minorUnits, -2);
+        $whole = preg_replace('/\B(?=(\d{3})+(?!\d))/', ',', $whole);
+
+        return $whole.'.'.$fraction;
     }
 }
