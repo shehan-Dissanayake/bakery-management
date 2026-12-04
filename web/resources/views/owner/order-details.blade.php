@@ -41,6 +41,12 @@
                 <button type="submit">Mark as fulfilled</button>
             </form>
         @endif
+        @if ($can_cancel_order)
+            <form method="POST" action="{{ route('owner.orders.cancel', ['order_reference' => $order->order_reference]) }}" onsubmit="return confirm('Cancel this order?');">
+                @csrf
+                <button type="submit">Cancel order</button>
+            </form>
+        @endif
 
         <h2>Order lines</h2>
         @if ($lines->isEmpty())

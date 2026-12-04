@@ -40,6 +40,9 @@ Route::middleware('auth')->group(function () {
     Route::post('/owner/orders/{order_reference}/fulfill', [OwnerSessionController::class, 'fulfillOrder'])
         ->name('owner.orders.fulfill');
 
+    Route::post('/owner/orders/{order_reference}/cancel', [OwnerSessionController::class, 'cancelOrder'])
+        ->name('owner.orders.cancel');
+
     Route::post('/owner/logout', [OwnerSessionController::class, 'destroy'])
         ->name('owner.logout');
 });
