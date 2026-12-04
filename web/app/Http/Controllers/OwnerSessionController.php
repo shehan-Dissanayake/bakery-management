@@ -152,30 +152,59 @@ class OwnerSessionController extends Controller
             });
         });
 
-        $purchasesByOrderLine = collect();
+        $activeOutlets = DB::table('outlets')
+            ->where('is_active', true)
+            ->orderBy('outlet_name')
+            ->get(['outlet_id', 'outlet_name']);
+        $purchaseRecords = collect();
+        $stockBatchesByPurchaseLine = collect();
 
         if ($lines->isNotEmpty()) {
-            $purchasesByOrderLine = DB::table('purchase_lines as pl')
+            $purchaseRecords = DB::table('purchase_lines as pl')
                 ->join('purchases as pu', 'pu.purchase_id', '=', 'pl.purchase_id')
                 ->join('suppliers as s', 's.supplier_id', '=', 'pu.supplier_id')
+                ->leftJoin('outlets as o', 'o.outlet_id', '=', 'pu.receiving_outlet_id')
                 ->whereIn('pl.order_line_id', $lines->pluck('order_line_id'))
                 ->orderBy('pl.purchase_line_id')
                 ->get([
                     'pl.order_line_id',
+                    'pl.purchase_line_id',
+                    'pu.receiving_outlet_id',
                     'pl.quantity_ordered',
                     'pl.agreed_unit_cost',
                     's.name as supplier_name',
-                ])
-                ->groupBy('order_line_id');
+                    'o.outlet_name as receiving_outlet_name',
+                ]);
         }
 
-        $lines->each(function ($line) use ($purchasesByOrderLine) {
+        if ($purchaseRecords->isNotEmpty()) {
+            $stockBatchesByPurchaseLine = DB::table('stock_batches')
+                ->whereIn('purchase_line_id', $purchaseRecords->pluck('purchase_line_id')->unique())
+                ->orderBy('batch_id')
+                ->get([
+                    'batch_id',
+                    'purchase_line_id',
+                    'quantity_received',
+                    'expiry_date',
+                ])
+                ->groupBy('purchase_line_id');
+        }
+
+        $purchasesByOrderLine = $purchaseRecords->groupBy('order_line_id');
+
+        $lines->each(function ($line) use ($purchasesByOrderLine, $activeOutlets, $stockBatchesByPurchaseLine) {
             $line->recorded_purchases = $purchasesByOrderLine
                 ->get($line->order_line_id, collect())
-                ->map(function ($purchase) {
+                ->map(function ($purchase) use ($activeOutlets, $stockBatchesByPurchaseLine) {
                     $purchase->formatted_agreed_unit_cost = $this->formatMinorUnits(
                         $this->toMinorUnits((string) $purchase->agreed_unit_cost),
                     );
+                    $purchase->stock_batches = $stockBatchesByPurchaseLine
+                        ->get($purchase->purchase_line_id, collect());
+                    $purchase->available_outlets = $activeOutlets->filter(function ($outlet) use ($purchase) {
+                        return $purchase->receiving_outlet_id === null
+                            || (int) $outlet->outlet_id === (int) $purchase->receiving_outlet_id;
+                    })->values();
 
                     return $purchase;
                 });
@@ -187,6 +216,102 @@ class OwnerSessionController extends Controller
             'formatted_order_total' => $this->formatMinorUnits($totalMinorUnits),
             'can_record_purchases' => in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
         ]);
+    }
+
+    public function receivePurchaseStock(Request $request, string $order_reference, int $purchase_line_id): RedirectResponse
+    {
+        $owner = $request->user();
+
+        abort_unless($owner->role === 'BUSINESS_OWNER' && $owner->is_active, 403);
+
+        $data = $request->validate([
+            'outlet_id' => ['required', 'integer', 'min:1'],
+            'expiry_date' => ['required', 'date_format:Y-m-d'],
+        ]);
+
+        DB::transaction(function () use ($data, $order_reference, $purchase_line_id, $owner): void {
+            $purchaseLine = DB::table('purchase_lines as pl')
+                ->join('customer_order_lines as ol', 'ol.order_line_id', '=', 'pl.order_line_id')
+                ->join('customer_orders as o', 'o.order_id', '=', 'ol.order_id')
+                ->where('o.order_reference', $order_reference)
+                ->where('pl.purchase_line_id', $purchase_line_id)
+                ->lockForUpdate()
+                ->first([
+                    'pl.purchase_line_id',
+                    'pl.purchase_id',
+                    'pl.quantity_ordered',
+                ]);
+
+            abort_if($purchaseLine === null, 404);
+
+            $purchase = DB::table('purchases')
+                ->where('purchase_id', $purchaseLine->purchase_id)
+                ->lockForUpdate()
+                ->first(['purchase_id', 'receiving_outlet_id']);
+
+            abort_if($purchase === null, 404);
+
+            $outlet = DB::table('outlets')
+                ->where('outlet_id', $data['outlet_id'])
+                ->where('is_active', true)
+                ->lockForUpdate()
+                ->first(['outlet_id']);
+
+            if ($outlet === null) {
+                throw ValidationException::withMessages([
+                    'outlet_id' => 'Select an active receiving outlet.',
+                ]);
+            }
+
+            if (
+                $purchase->receiving_outlet_id !== null
+                && (int) $purchase->receiving_outlet_id !== (int) $outlet->outlet_id
+            ) {
+                throw ValidationException::withMessages([
+                    'outlet_id' => 'This purchase is assigned to a different receiving outlet.',
+                ]);
+            }
+
+            $existingBatch = DB::table('stock_batches')
+                ->where('purchase_line_id', $purchaseLine->purchase_line_id)
+                ->lockForUpdate()
+                ->first(['batch_id']);
+
+            if ($existingBatch !== null) {
+                throw ValidationException::withMessages([
+                    'receipt' => 'Stock has already been received for this purchase line.',
+                ]);
+            }
+
+            if ($purchase->receiving_outlet_id === null) {
+                DB::table('purchases')
+                    ->where('purchase_id', $purchase->purchase_id)
+                    ->update(['receiving_outlet_id' => $outlet->outlet_id]);
+            }
+
+            $quantity = (int) $purchaseLine->quantity_ordered;
+            $batchId = DB::table('stock_batches')->insertGetId([
+                'purchase_line_id' => $purchaseLine->purchase_line_id,
+                'quantity_received' => $quantity,
+                'quantity_remaining' => $quantity,
+                'expiry_date' => $data['expiry_date'],
+                'received_at' => now(),
+            ], 'batch_id');
+
+            DB::table('stock_movements')->insert([
+                'batch_id' => $batchId,
+                'movement_type' => 'RECEIPT',
+                'quantity_change' => $quantity,
+                'occurred_at' => now(),
+                'performed_by' => $owner->getAuthIdentifier(),
+                'sale_line_id' => null,
+                'reservation_id' => null,
+            ]);
+        });
+
+        return redirect()
+            ->route('owner.orders.show', ['order_reference' => $order_reference])
+            ->with('status', 'Supplier stock received.');
     }
 
     public function recordPurchase(Request $request, string $order_reference, int $order_line_id): RedirectResponse

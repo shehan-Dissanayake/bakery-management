@@ -59,6 +59,44 @@
                                                 Recorded supplier purchase: {{ $purchase->supplier_name }};
                                                 quantity {{ $purchase->quantity_ordered }};
                                                 agreed unit cost Rs. {{ $purchase->formatted_agreed_unit_cost }}
+
+                                                @if ($purchase->stock_batches->isNotEmpty())
+                                                    <ul>
+                                                        @foreach ($purchase->stock_batches as $batch)
+                                                            <li>
+                                                                Received at {{ $purchase->receiving_outlet_name }};
+                                                                quantity {{ $batch->quantity_received }};
+                                                                expiry date {{ $batch->expiry_date }}
+                                                            </li>
+                                                        @endforeach
+                                                    </ul>
+                                                @elseif ($purchase->available_outlets->isEmpty())
+                                                    @if ($purchase->receiving_outlet_id !== null)
+                                                        <p>The purchase's receiving outlet is inactive. Reactivate it before receiving stock.</p>
+                                                    @else
+                                                        <p>No active receiving outlets are available.</p>
+                                                    @endif
+                                                @else
+                                                    <form method="POST" action="{{ route('owner.orders.purchase-lines.receive', ['order_reference' => $order->order_reference, 'purchase_line_id' => $purchase->purchase_line_id]) }}">
+                                                        @csrf
+                                                        <p>Quantity to receive: {{ $purchase->quantity_ordered }}</p>
+                                                        <label>
+                                                            Receiving outlet
+                                                            <select name="outlet_id" required>
+                                                                @foreach ($purchase->available_outlets as $outlet)
+                                                                    <option value="{{ $outlet->outlet_id }}" @selected((int) $outlet->outlet_id === (int) $purchase->receiving_outlet_id)>
+                                                                        {{ $outlet->outlet_name }}
+                                                                    </option>
+                                                                @endforeach
+                                                            </select>
+                                                        </label>
+                                                        <label>
+                                                            Batch expiry date
+                                                            <input type="date" name="expiry_date" value="{{ old('expiry_date') }}" required>
+                                                        </label>
+                                                        <button type="submit">Receive stock</button>
+                                                    </form>
+                                                @endif
                                             </li>
                                         @endforeach
                                     </ul>
