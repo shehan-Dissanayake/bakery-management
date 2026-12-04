@@ -35,6 +35,12 @@
                 <button type="submit">Confirm order and reserve stock</button>
             </form>
         @endif
+        @if ($can_fulfill_order)
+            <form method="POST" action="{{ route('owner.orders.fulfill', ['order_reference' => $order->order_reference]) }}">
+                @csrf
+                <button type="submit">Mark as fulfilled</button>
+            </form>
+        @endif
 
         <h2>Order lines</h2>
         @if ($lines->isEmpty())
