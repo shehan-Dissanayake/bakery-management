@@ -612,6 +612,180 @@ class OwnerOrderDetailsTest extends TestCase
         $this->assertSame(1, DB::table('stock_movements')->count());
     }
 
+    public function test_active_owner_confirms_order_and_reserves_stock_without_deducting_batches(): void
+    {
+        $fixture = $this->receivingFixture();
+        $outletId = $this->createOutlet('Confirmation Outlet');
+        $batchId = $this->createReceivedBatch($fixture, $outletId, 5, today()->addDays(30)->toDateString());
+        $this->actingAs($this->owner());
+        $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
+
+        $this->from($detailsUrl)
+            ->post(route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]))
+            ->assertRedirect($detailsUrl)
+            ->assertSessionHas('status', 'Order confirmed and stock reserved.');
+
+        $reservation = DB::table('stock_reservations')->first();
+        $batch = DB::table('stock_batches')->where('batch_id', $batchId)->first();
+
+        $this->assertNotNull($reservation);
+        $this->assertSame($fixture['order_line_id'], (int) $reservation->order_line_id);
+        $this->assertSame($batchId, (int) $reservation->batch_id);
+        $this->assertSame(5, (int) $reservation->quantity_reserved);
+        $this->assertSame('ACTIVE', $reservation->status);
+        $this->assertSame(5, (int) $batch->quantity_remaining);
+        $this->assertSame(0, DB::table('stock_movements')->count());
+        $this->assertSame('CONFIRMED', DB::table('customer_orders')->value('status'));
+        $this->assertSame($outletId, (int) DB::table('customer_orders')->value('fulfilling_outlet_id'));
+
+        $this->get($detailsUrl)
+            ->assertOk()
+            ->assertSee('CONFIRMED')
+            ->assertSee('Confirmation Outlet')
+            ->assertSee('Reserved quantity')
+            ->assertSee('<td>5</td>', false)
+            ->assertDontSee('Confirm order and reserve stock');
+    }
+
+    public function test_repeated_confirmation_does_not_reserve_stock_twice(): void
+    {
+        $fixture = $this->receivingFixture();
+        $outletId = $this->createOutlet('Confirmation Outlet');
+        $this->createReceivedBatch($fixture, $outletId, 5, today()->addDays(30)->toDateString());
+        $this->actingAs($this->owner());
+        $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
+        $confirmUrl = route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]);
+
+        $this->from($detailsUrl)->post($confirmUrl)->assertSessionHas('status');
+        $this->from($detailsUrl)->post($confirmUrl)->assertSessionHasErrors('order');
+
+        $this->assertSame(1, DB::table('stock_reservations')->count());
+        $this->assertSame('CONFIRMED', DB::table('customer_orders')->value('status'));
+    }
+
+    public function test_insufficient_reserved_availability_leaves_existing_reservations_unchanged(): void
+    {
+        $fixture = $this->receivingFixture();
+        $outletId = $this->createOutlet('Confirmation Outlet');
+        $batchId = $this->createReceivedBatch($fixture, $outletId, 5, today()->addDays(30)->toDateString());
+        $otherOrderId = DB::table('customer_orders')->insertGetId([
+            'order_reference' => 'ORD-OTHER-RESERVATION',
+            'status' => 'SUBMITTED',
+            'submitted_at' => '2026-12-04 10:00:00',
+            'customer_name' => 'Another Customer',
+            'customer_phone' => '+94770000000',
+        ], 'order_id');
+        $otherOrderLineId = DB::table('customer_order_lines')->insertGetId([
+            'order_id' => $otherOrderId,
+            'variant_id' => $fixture['variant_id'],
+            'quantity_ordered' => 1,
+            'selling_unit_price' => '60.00',
+        ], 'order_line_id');
+        DB::table('stock_reservations')->insert([
+            'order_line_id' => $otherOrderLineId,
+            'batch_id' => $batchId,
+            'quantity_reserved' => 1,
+            'status' => 'ACTIVE',
+            'reserved_at' => now(),
+            'closed_at' => null,
+        ]);
+        $this->actingAs($this->owner());
+
+        $this->from(route('owner.orders.show', ['order_reference' => $fixture['order_reference']]))
+            ->post(route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]))
+            ->assertSessionHasErrors('stock');
+
+        $this->assertSame(1, DB::table('stock_reservations')->count());
+        $this->assertSame(5, (int) DB::table('stock_batches')->where('batch_id', $batchId)->value('quantity_remaining'));
+        $this->assertSame('SUBMITTED', DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('status'));
+    }
+
+    public function test_expired_batches_and_stock_at_a_different_assigned_outlet_cannot_be_reserved(): void
+    {
+        $fixture = $this->receivingFixture();
+        $stockOutletId = $this->createOutlet('Stock Outlet');
+        $assignedOutletId = $this->createOutlet('Assigned Outlet');
+        $batchId = $this->createReceivedBatch($fixture, $stockOutletId, 5, today()->subDay()->toDateString());
+        DB::table('customer_orders')
+            ->where('order_id', $fixture['order_id'])
+            ->update(['fulfilling_outlet_id' => $assignedOutletId]);
+        $this->actingAs($this->owner());
+        $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
+        $confirmUrl = route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]);
+
+        $this->from($detailsUrl)->post($confirmUrl)->assertSessionHasErrors('stock');
+
+        DB::table('stock_batches')
+            ->where('batch_id', $batchId)
+            ->update(['expiry_date' => today()->addDays(30)->toDateString()]);
+
+        $this->from($detailsUrl)->post($confirmUrl)->assertSessionHasErrors('stock');
+
+        $this->assertSame(0, DB::table('stock_reservations')->count());
+        $this->assertSame('SUBMITTED', DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('status'));
+    }
+
+    public function test_any_unreservable_order_line_prevents_all_partial_reservations(): void
+    {
+        $fixture = $this->receivingFixture();
+        $otherLineId = DB::table('customer_order_lines')->insertGetId([
+            'order_id' => $fixture['order_id'],
+            'variant_id' => $fixture['variant_id'],
+            'quantity_ordered' => 1,
+            'selling_unit_price' => '60.00',
+        ], 'order_line_id');
+        $firstOutletId = $this->createOutlet('First Outlet');
+        $secondOutletId = $this->createOutlet('Second Outlet');
+        $this->createReceivedBatch($fixture, $firstOutletId, 5, today()->addDays(30)->toDateString());
+
+        $secondPurchaseId = DB::table('purchases')->insertGetId([
+            'supplier_id' => $fixture['supplier_id'],
+            'receiving_outlet_id' => $secondOutletId,
+            'recorded_by' => 1,
+            'purchased_at' => now(),
+        ], 'purchase_id');
+        $secondPurchaseLineId = DB::table('purchase_lines')->insertGetId([
+            'purchase_id' => $secondPurchaseId,
+            'offer_id' => $fixture['offer_id'],
+            'quantity_ordered' => 1,
+            'agreed_unit_cost' => '40.00',
+            'order_line_id' => $otherLineId,
+        ], 'purchase_line_id');
+        DB::table('stock_batches')->insert([
+            'purchase_line_id' => $secondPurchaseLineId,
+            'quantity_received' => 1,
+            'quantity_remaining' => 1,
+            'expiry_date' => today()->addDays(30)->toDateString(),
+            'received_at' => now(),
+        ]);
+        $this->actingAs($this->owner());
+
+        $this->from(route('owner.orders.show', ['order_reference' => $fixture['order_reference']]))
+            ->post(route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]))
+            ->assertSessionHasErrors('stock');
+
+        $this->assertSame(0, DB::table('stock_reservations')->count());
+        $this->assertSame('SUBMITTED', DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('status'));
+        $this->assertNull(DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('fulfilling_outlet_id'));
+    }
+
+    public function test_guests_non_owners_and_inactive_owners_cannot_confirm_orders(): void
+    {
+        $confirmUrl = route('owner.orders.confirm', ['order_reference' => 'UNKNOWN']);
+
+        $this->post($confirmUrl)->assertRedirect(route('login'));
+
+        foreach ([
+            ['role' => 'STAFF', 'is_active' => true],
+            ['role' => 'BUSINESS_OWNER', 'is_active' => false],
+        ] as $attributes) {
+            $user = new User;
+            $user->forceFill($attributes);
+
+            $this->actingAs($user)->post($confirmUrl)->assertForbidden();
+        }
+    }
+
     private function owner(): User
     {
         $user = new User;
@@ -633,6 +807,14 @@ class OwnerOrderDetailsTest extends TestCase
             $table->dateTime('submitted_at');
             $table->string('customer_name');
             $table->string('customer_phone');
+            $table->unsignedBigInteger('fulfilling_outlet_id')->nullable();
+        });
+
+        Schema::create('outlets', function (Blueprint $table) {
+            $table->bigIncrements('outlet_id');
+            $table->string('outlet_name');
+            $table->string('address');
+            $table->boolean('is_active');
         });
     }
 
@@ -692,13 +874,6 @@ class OwnerOrderDetailsTest extends TestCase
             $table->unsignedBigInteger('order_line_id')->nullable();
         });
 
-        Schema::create('outlets', function (Blueprint $table) {
-            $table->bigIncrements('outlet_id');
-            $table->string('outlet_name');
-            $table->string('address');
-            $table->boolean('is_active');
-        });
-
         Schema::create('stock_batches', function (Blueprint $table) {
             $table->bigIncrements('batch_id');
             $table->unsignedBigInteger('purchase_line_id');
@@ -718,6 +893,16 @@ class OwnerOrderDetailsTest extends TestCase
             $table->unsignedBigInteger('sale_line_id')->nullable();
             $table->string('reason')->nullable();
             $table->unsignedBigInteger('reservation_id')->nullable();
+        });
+
+        Schema::create('stock_reservations', function (Blueprint $table) {
+            $table->bigIncrements('reservation_id');
+            $table->unsignedBigInteger('order_line_id');
+            $table->unsignedBigInteger('batch_id');
+            $table->unsignedInteger('quantity_reserved');
+            $table->string('status');
+            $table->dateTime('reserved_at');
+            $table->dateTime('closed_at')->nullable();
         });
     }
 
@@ -798,5 +983,20 @@ class OwnerOrderDetailsTest extends TestCase
             'address' => 'Local demo address',
             'is_active' => $isActive,
         ], 'outlet_id');
+    }
+
+    private function createReceivedBatch(array $fixture, int $outletId, int $quantity, string $expiryDate): int
+    {
+        DB::table('purchases')
+            ->where('purchase_id', $fixture['purchase_id'])
+            ->update(['receiving_outlet_id' => $outletId]);
+
+        return DB::table('stock_batches')->insertGetId([
+            'purchase_line_id' => $fixture['purchase_line_id'],
+            'quantity_received' => $quantity,
+            'quantity_remaining' => $quantity,
+            'expiry_date' => $expiryDate,
+            'received_at' => now(),
+        ], 'batch_id');
     }
 }

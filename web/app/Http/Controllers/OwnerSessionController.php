@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -63,15 +64,18 @@ class OwnerSessionController extends Controller
 
         abort_unless($user->role === 'BUSINESS_OWNER' && $user->is_active, 403);
 
-        $order = DB::table('customer_orders')
-            ->where('order_reference', $order_reference)
+        $order = DB::table('customer_orders as co')
+            ->leftJoin('outlets as fulfilling_outlet', 'fulfilling_outlet.outlet_id', '=', 'co.fulfilling_outlet_id')
+            ->where('co.order_reference', $order_reference)
             ->first([
-                'order_id',
-                'order_reference',
-                'status',
-                'submitted_at',
-                'customer_name',
-                'customer_phone',
+                'co.order_id',
+                'co.order_reference',
+                'co.status',
+                'co.submitted_at',
+                'co.customer_name',
+                'co.customer_phone',
+                'co.fulfilling_outlet_id',
+                'fulfilling_outlet.outlet_name as fulfilling_outlet_name',
             ]);
 
         abort_if($order === null, 404);
@@ -107,6 +111,24 @@ class OwnerSessionController extends Controller
 
                 return $line;
             });
+
+        $reservationsByOrderLine = collect();
+
+        if ($lines->isNotEmpty()) {
+            $reservationsByOrderLine = DB::table('stock_reservations')
+                ->whereIn('order_line_id', $lines->pluck('order_line_id'))
+                ->where('status', 'ACTIVE')
+                ->select('order_line_id')
+                ->selectRaw('SUM(quantity_reserved) AS reserved_quantity')
+                ->groupBy('order_line_id')
+                ->get()
+                ->keyBy('order_line_id');
+        }
+
+        $lines->each(function ($line) use ($reservationsByOrderLine) {
+            $reservation = $reservationsByOrderLine->get($line->order_line_id);
+            $line->reserved_quantity = $reservation === null ? 0 : (int) $reservation->reserved_quantity;
+        });
 
         $variantIds = $lines->pluck('variant_id')->unique()->values();
         $offersByVariant = collect();
@@ -215,7 +237,137 @@ class OwnerSessionController extends Controller
             'lines' => $lines,
             'formatted_order_total' => $this->formatMinorUnits($totalMinorUnits),
             'can_record_purchases' => in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
+            'can_confirm_order' => in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
         ]);
+    }
+
+    public function confirmOrder(Request $request, string $order_reference): RedirectResponse
+    {
+        $owner = $request->user();
+
+        abort_unless($owner->role === 'BUSINESS_OWNER' && $owner->is_active, 403);
+
+        DB::transaction(function () use ($order_reference): void {
+            $order = DB::table('customer_orders')
+                ->where('order_reference', $order_reference)
+                ->lockForUpdate()
+                ->first([
+                    'order_id',
+                    'status',
+                    'fulfilling_outlet_id',
+                ]);
+
+            abort_if($order === null, 404);
+
+            if (! in_array($order->status, ['SUBMITTED', 'SOURCING'], true)) {
+                throw ValidationException::withMessages([
+                    'order' => 'Only submitted or sourcing orders can be confirmed.',
+                ]);
+            }
+
+            $lines = DB::table('customer_order_lines')
+                ->where('order_id', $order->order_id)
+                ->orderBy('order_line_id')
+                ->lockForUpdate()
+                ->get([
+                    'order_line_id',
+                    'variant_id',
+                    'quantity_ordered',
+                ]);
+
+            if ($lines->isEmpty()) {
+                throw ValidationException::withMessages([
+                    'stock' => 'An order without lines cannot be confirmed.',
+                ]);
+            }
+
+            $batchQuery = DB::table('stock_batches as b')
+                ->join('purchase_lines as pl', 'pl.purchase_line_id', '=', 'b.purchase_line_id')
+                ->join('supplier_offers as so', 'so.offer_id', '=', 'pl.offer_id')
+                ->join('purchases as pu', 'pu.purchase_id', '=', 'pl.purchase_id')
+                ->join('outlets as outlet', 'outlet.outlet_id', '=', 'pu.receiving_outlet_id')
+                ->whereIn('so.variant_id', $lines->pluck('variant_id')->unique())
+                ->where('b.expiry_date', '>=', today()->toDateString())
+                ->where('outlet.is_active', true)
+                ->orderBy('b.batch_id')
+                ->lockForUpdate();
+
+            if ($order->fulfilling_outlet_id !== null) {
+                $batchQuery->where('pu.receiving_outlet_id', $order->fulfilling_outlet_id);
+            }
+
+            $batches = $batchQuery->get([
+                'b.batch_id',
+                'b.expiry_date',
+                'b.quantity_remaining',
+                'so.variant_id',
+                'pu.receiving_outlet_id as outlet_id',
+            ]);
+
+            $reservedQuantitiesByBatch = collect();
+
+            if ($batches->isNotEmpty()) {
+                $reservedQuantitiesByBatch = DB::table('stock_reservations')
+                    ->whereIn('batch_id', $batches->pluck('batch_id'))
+                    ->where('status', 'ACTIVE')
+                    ->orderBy('reservation_id')
+                    ->lockForUpdate()
+                    ->get(['batch_id', 'quantity_reserved'])
+                    ->groupBy('batch_id')
+                    ->map(fn ($reservations) => (int) $reservations->sum('quantity_reserved'));
+            }
+
+            $batches->each(function ($batch) use ($reservedQuantitiesByBatch) {
+                $reserved = (int) $reservedQuantitiesByBatch->get($batch->batch_id, 0);
+                $batch->available_quantity = max(0, (int) $batch->quantity_remaining - $reserved);
+            });
+
+            $outletIds = $batches->pluck('outlet_id')
+                ->map(fn ($outletId) => (int) $outletId)
+                ->unique()
+                ->sort()
+                ->values();
+            $allocations = null;
+            $selectedOutletId = null;
+
+            foreach ($outletIds as $outletId) {
+                $candidateAllocations = $this->planReservationsForOutlet($lines, $batches, $outletId);
+
+                if ($candidateAllocations !== null) {
+                    $allocations = $candidateAllocations;
+                    $selectedOutletId = $outletId;
+                    break;
+                }
+            }
+
+            if ($allocations === null || $selectedOutletId === null) {
+                throw ValidationException::withMessages([
+                    'stock' => 'No single active outlet has enough unreserved, unexpired stock for every order line.',
+                ]);
+            }
+
+            foreach ($allocations as $allocation) {
+                DB::table('stock_reservations')->insert([
+                    'order_line_id' => $allocation['order_line_id'],
+                    'batch_id' => $allocation['batch_id'],
+                    'quantity_reserved' => $allocation['quantity_reserved'],
+                    'status' => 'ACTIVE',
+                    'reserved_at' => now(),
+                    'closed_at' => null,
+                ]);
+            }
+
+            DB::table('customer_orders')
+                ->where('order_id', $order->order_id)
+                ->update([
+                    'fulfilling_outlet_id' => $selectedOutletId,
+                    'status' => 'CONFIRMED',
+                ]);
+        }, 3);
+
+        return redirect()
+            ->route('owner.orders.show', ['order_reference' => $order_reference])
+            ->with('status', 'Order confirmed and stock reserved.');
     }
 
     public function receivePurchaseStock(Request $request, string $order_reference, int $purchase_line_id): RedirectResponse
@@ -503,5 +655,63 @@ class OwnerSessionController extends Controller
         $minorUnits = str_pad($minorUnits, 3, '0', STR_PAD_LEFT);
 
         return substr($minorUnits, 0, -2).'.'.substr($minorUnits, -2);
+    }
+
+    private function planReservationsForOutlet(Collection $orderLines, Collection $batches, int $outletId): ?array
+    {
+        $outletBatches = $batches
+            ->filter(fn ($batch) => (int) $batch->outlet_id === $outletId)
+            ->sort(function ($left, $right) {
+                $expiryOrder = strcmp((string) $left->expiry_date, (string) $right->expiry_date);
+
+                return $expiryOrder !== 0
+                    ? $expiryOrder
+                    : ((int) $left->batch_id <=> (int) $right->batch_id);
+            })
+            ->values();
+
+        $remainingByBatch = [];
+
+        foreach ($outletBatches as $batch) {
+            $remainingByBatch[(int) $batch->batch_id] = (int) $batch->available_quantity;
+        }
+
+        $allocations = [];
+
+        foreach ($orderLines as $line) {
+            $quantityNeeded = (int) $line->quantity_ordered;
+
+            foreach ($outletBatches as $batch) {
+                if ((int) $batch->variant_id !== (int) $line->variant_id) {
+                    continue;
+                }
+
+                $batchId = (int) $batch->batch_id;
+                $available = $remainingByBatch[$batchId];
+                $quantityToReserve = min($quantityNeeded, $available);
+
+                if ($quantityToReserve === 0) {
+                    continue;
+                }
+
+                $allocations[] = [
+                    'order_line_id' => $line->order_line_id,
+                    'batch_id' => $batchId,
+                    'quantity_reserved' => $quantityToReserve,
+                ];
+                $remainingByBatch[$batchId] -= $quantityToReserve;
+                $quantityNeeded -= $quantityToReserve;
+
+                if ($quantityNeeded === 0) {
+                    break;
+                }
+            }
+
+            if ($quantityNeeded > 0) {
+                return null;
+            }
+        }
+
+        return $allocations;
     }
 }

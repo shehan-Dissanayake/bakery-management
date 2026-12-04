@@ -34,6 +34,9 @@ Route::middleware('auth')->group(function () {
     Route::post('/owner/orders/{order_reference}/purchase-lines/{purchase_line_id}/receive', [OwnerSessionController::class, 'receivePurchaseStock'])
         ->name('owner.orders.purchase-lines.receive');
 
+    Route::post('/owner/orders/{order_reference}/confirm', [OwnerSessionController::class, 'confirmOrder'])
+        ->name('owner.orders.confirm');
+
     Route::post('/owner/logout', [OwnerSessionController::class, 'destroy'])
         ->name('owner.logout');
 });
