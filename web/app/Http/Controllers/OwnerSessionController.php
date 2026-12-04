@@ -84,6 +84,7 @@ class OwnerSessionController extends Controller
             ->get([
                 'p.name as product_name',
                 'v.weight_grams',
+                'l.variant_id',
                 'l.quantity_ordered',
                 'l.selling_unit_price',
             ])
@@ -104,6 +105,48 @@ class OwnerSessionController extends Controller
 
                 return $line;
             });
+
+        $variantIds = $lines->pluck('variant_id')->unique()->values();
+        $offersByVariant = collect();
+
+        if ($variantIds->isNotEmpty()) {
+            $offersByVariant = DB::table('supplier_offers as o')
+                ->join('suppliers as s', 's.supplier_id', '=', 'o.supplier_id')
+                ->whereIn('o.variant_id', $variantIds)
+                ->where('o.is_active', true)
+                ->where('s.is_active', true)
+                ->orderBy('o.variant_id')
+                ->orderBy('o.unit_cost')
+                ->orderBy('s.name')
+                ->orderBy('o.offer_id')
+                ->get([
+                    'o.variant_id',
+                    'o.unit_cost',
+                    's.name as supplier_name',
+                ])
+                ->groupBy('variant_id');
+        }
+
+        $lines->each(function ($line) use ($offersByVariant) {
+            $offers = $offersByVariant->get($line->variant_id, collect());
+            $lowestPriceMinorUnits = $offers->isEmpty()
+                ? null
+                : $this->toMinorUnits((string) $offers->first()->unit_cost);
+            $lowestPriceCount = $lowestPriceMinorUnits === null
+                ? 0
+                : $offers->filter(function ($offer) use ($lowestPriceMinorUnits) {
+                    return $this->toMinorUnits((string) $offer->unit_cost) === $lowestPriceMinorUnits;
+                })->count();
+
+            $line->offers = $offers->map(function ($offer) use ($lowestPriceMinorUnits, $lowestPriceCount) {
+                $offerPriceMinorUnits = $this->toMinorUnits((string) $offer->unit_cost);
+                $offer->formatted_unit_cost = $this->formatMinorUnits($offerPriceMinorUnits);
+                $offer->is_lowest_price = $offerPriceMinorUnits === $lowestPriceMinorUnits;
+                $offer->lowest_price_is_tied = $offer->is_lowest_price && $lowestPriceCount > 1;
+
+                return $offer;
+            });
+        });
 
         return view('owner.order-details', [
             'order' => $order,

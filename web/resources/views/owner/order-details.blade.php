@@ -26,6 +26,7 @@
                         <th scope="col">Quantity</th>
                         <th scope="col">Unit price</th>
                         <th scope="col">Line total</th>
+                        <th scope="col">Active supplier offers</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -36,6 +37,22 @@
                             <td>{{ $line->quantity_ordered }}</td>
                             <td>Rs. {{ $line->formatted_unit_price }}</td>
                             <td>Rs. {{ $line->formatted_line_total }}</td>
+                            <td>
+                                @if ($line->offers->isEmpty())
+                                    <p>No active supplier offers for this item.</p>
+                                @else
+                                    <ul>
+                                        @foreach ($line->offers as $offer)
+                                            <li>
+                                                {{ $offer->supplier_name }} — Rs. {{ $offer->formatted_unit_cost }}
+                                                @if ($offer->is_lowest_price)
+                                                    <strong>{{ $offer->lowest_price_is_tied ? 'Lowest (tie)' : 'Lowest' }}</strong>
+                                                @endif
+                                            </li>
+                                        @endforeach
+                                    </ul>
+                                @endif
+                            </td>
                         </tr>
                     @endforeach
                 </tbody>

@@ -118,6 +118,101 @@ class OwnerOrderDetailsTest extends TestCase
             ->assertSee('Rs. 0.70');
     }
 
+    public function test_order_details_lists_only_active_offers_for_the_exact_variant_in_price_order(): void
+    {
+        $this->createOrderTables();
+        $orderId = DB::table('customer_orders')->insertGetId([
+            'order_reference' => 'ORD-OFFERS',
+            'status' => 'SUBMITTED',
+            'submitted_at' => '2026-12-04 10:00:00',
+            'customer_name' => 'A Customer',
+            'customer_phone' => '+94771234567',
+        ], 'order_id');
+        $productId = DB::table('products')->insertGetId([
+            'name' => 'Plain Bun',
+            'is_active' => true,
+        ], 'product_id');
+        $targetVariantId = DB::table('product_variants')->insertGetId([
+            'product_id' => $productId,
+            'weight_grams' => '60.000',
+            'sku' => 'PLAIN-60',
+        ], 'variant_id');
+        $otherVariantId = DB::table('product_variants')->insertGetId([
+            'product_id' => $productId,
+            'weight_grams' => '100.000',
+            'sku' => 'PLAIN-100',
+        ], 'variant_id');
+        $noOfferVariantId = DB::table('product_variants')->insertGetId([
+            'product_id' => $productId,
+            'weight_grams' => '80.000',
+            'sku' => 'PLAIN-80',
+        ], 'variant_id');
+
+        DB::table('customer_order_lines')->insert([
+            [
+                'order_id' => $orderId,
+                'variant_id' => $targetVariantId,
+                'quantity_ordered' => 5,
+                'selling_unit_price' => '60.00',
+            ],
+            [
+                'order_id' => $orderId,
+                'variant_id' => $noOfferVariantId,
+                'quantity_ordered' => 1,
+                'selling_unit_price' => '70.00',
+            ],
+        ]);
+
+        $suppliers = [];
+        foreach ([
+            'A Tie Supplier' => true,
+            'B Tie Supplier' => true,
+            'Higher Price Supplier' => true,
+            'Inactive Supplier' => false,
+            'Inactive Offer Supplier' => true,
+            'Other Variant Supplier' => true,
+        ] as $name => $isActive) {
+            $suppliers[$name] = DB::table('suppliers')->insertGetId([
+                'name' => $name,
+                'is_active' => $isActive,
+            ], 'supplier_id');
+        }
+
+        foreach ([
+            [$suppliers['A Tie Supplier'], $targetVariantId, '10.00', true],
+            [$suppliers['B Tie Supplier'], $targetVariantId, '10.00', true],
+            [$suppliers['Higher Price Supplier'], $targetVariantId, '20.00', true],
+            [$suppliers['Inactive Supplier'], $targetVariantId, '0.01', true],
+            [$suppliers['Inactive Offer Supplier'], $targetVariantId, '0.02', false],
+            [$suppliers['Other Variant Supplier'], $otherVariantId, '0.01', true],
+        ] as [$supplierId, $variantId, $unitCost, $isActive]) {
+            DB::table('supplier_offers')->insert([
+                'supplier_id' => $supplierId,
+                'variant_id' => $variantId,
+                'unit_cost' => $unitCost,
+                'is_active' => $isActive,
+            ]);
+        }
+
+        $this->actingAs($this->owner())
+            ->get(route('owner.orders.show', ['order_reference' => 'ORD-OFFERS']))
+            ->assertOk()
+            ->assertSeeInOrder([
+                'A Tie Supplier',
+                'Rs. 10.00',
+                'Lowest (tie)',
+                'B Tie Supplier',
+                'Rs. 10.00',
+                'Lowest (tie)',
+                'Higher Price Supplier',
+                'Rs. 20.00',
+            ])
+            ->assertDontSee('Inactive Supplier')
+            ->assertDontSee('Inactive Offer Supplier')
+            ->assertDontSee('Other Variant Supplier')
+            ->assertSee('No active supplier offers for this item.');
+    }
+
     private function owner(): User
     {
         $user = new User;
@@ -165,6 +260,20 @@ class OwnerOrderDetailsTest extends TestCase
             $table->unsignedBigInteger('variant_id');
             $table->unsignedInteger('quantity_ordered');
             $table->decimal('selling_unit_price', 12, 2);
+        });
+
+        Schema::create('suppliers', function (Blueprint $table) {
+            $table->bigIncrements('supplier_id');
+            $table->string('name');
+            $table->boolean('is_active');
+        });
+
+        Schema::create('supplier_offers', function (Blueprint $table) {
+            $table->bigIncrements('offer_id');
+            $table->unsignedBigInteger('supplier_id');
+            $table->unsignedBigInteger('variant_id');
+            $table->decimal('unit_cost', 12, 2);
+            $table->boolean('is_active');
         });
     }
 }
