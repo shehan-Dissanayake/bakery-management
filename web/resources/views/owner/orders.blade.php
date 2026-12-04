@@ -28,7 +28,11 @@
                 <tbody>
                     @foreach ($orders as $order)
                         <tr>
-                            <td>{{ $order->order_reference }}</td>
+                            <td>
+                                <a href="{{ route('owner.orders.show', ['order_reference' => $order->order_reference]) }}">
+                                    {{ $order->order_reference }}
+                                </a>
+                            </td>
                             <td>{{ $order->status }}</td>
                             <td>{{ $order->submitted_at }}</td>
                         </tr>

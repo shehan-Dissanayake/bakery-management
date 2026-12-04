@@ -25,6 +25,9 @@ Route::middleware('auth')->group(function () {
     Route::get('/owner/orders', [OwnerSessionController::class, 'orders'])
         ->name('owner.orders');
 
+    Route::get('/owner/orders/{order_reference}', [OwnerSessionController::class, 'orderDetails'])
+        ->name('owner.orders.show');
+
     Route::post('/owner/logout', [OwnerSessionController::class, 'destroy'])
         ->name('owner.logout');
 });
