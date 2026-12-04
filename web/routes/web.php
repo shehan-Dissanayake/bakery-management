@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\CatalogController;
+use App\Http\Controllers\OwnerPosSaleImportController;
 use App\Http\Controllers\OwnerSessionController;
 use Illuminate\Support\Facades\Route;
 
@@ -46,6 +47,16 @@ Route::middleware('auth')->group(function () {
     Route::post('/owner/logout', [OwnerSessionController::class, 'destroy'])
         ->name('owner.logout');
 });
+
+if (app()->environment('local', 'testing')) {
+    Route::middleware('auth')->group(function () {
+        Route::get('/owner/pos-sales/import', [OwnerPosSaleImportController::class, 'create'])
+            ->name('owner.pos-sales-import.create');
+
+        Route::post('/owner/pos-sales/import', [OwnerPosSaleImportController::class, 'store'])
+            ->name('owner.pos-sales-import.store');
+    });
+}
 
 if (app()->environment('local')) {
     Route::get('/preview/orders', function () {
