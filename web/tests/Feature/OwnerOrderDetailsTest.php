@@ -453,6 +453,165 @@ class OwnerOrderDetailsTest extends TestCase
         $this->assertSame(0, DB::table('purchase_lines')->count());
     }
 
+    public function test_active_owner_receives_the_saved_purchase_quantity_into_one_batch(): void
+    {
+        $fixture = $this->receivingFixture();
+        $outletId = $this->createOutlet('Demo Receiving Outlet');
+        $this->actingAs($this->owner());
+        $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
+
+        $this->from($detailsUrl)
+            ->post(route('owner.orders.purchase-lines.receive', [
+                'order_reference' => $fixture['order_reference'],
+                'purchase_line_id' => $fixture['purchase_line_id'],
+            ]), [
+                'outlet_id' => $outletId,
+                'expiry_date' => '2027-01-15',
+                'quantity_received' => 999,
+            ])
+            ->assertRedirect($detailsUrl)
+            ->assertSessionHas('status', 'Supplier stock received.');
+
+        $batch = DB::table('stock_batches')->first();
+        $movement = DB::table('stock_movements')->first();
+
+        $this->assertNotNull($batch);
+        $this->assertSame($fixture['purchase_line_id'], (int) $batch->purchase_line_id);
+        $this->assertSame(5, (int) $batch->quantity_received);
+        $this->assertSame(5, (int) $batch->quantity_remaining);
+        $this->assertSame('2027-01-15', $batch->expiry_date);
+        $this->assertNotNull($movement);
+        $this->assertSame((int) $batch->batch_id, (int) $movement->batch_id);
+        $this->assertSame('RECEIPT', $movement->movement_type);
+        $this->assertSame(5, (int) $movement->quantity_change);
+        $this->assertSame(1, (int) $movement->performed_by);
+        $this->assertSame($outletId, (int) DB::table('purchases')->value('receiving_outlet_id'));
+        $this->assertSame('SUBMITTED', DB::table('customer_orders')->value('status'));
+        $this->assertDatabaseHas('customer_order_lines', [
+            'order_line_id' => $fixture['order_line_id'],
+            'selling_unit_price' => '60.00',
+        ]);
+
+        $this->get($detailsUrl)
+            ->assertOk()
+            ->assertSee('Received at Demo Receiving Outlet')
+            ->assertSee('quantity 5')
+            ->assertSee('expiry date 2027-01-15')
+            ->assertDontSee('Receive stock');
+    }
+
+    public function test_repeated_receipt_submission_keeps_one_batch_and_one_receipt_movement(): void
+    {
+        $fixture = $this->receivingFixture();
+        $outletId = $this->createOutlet('Demo Receiving Outlet');
+        $this->actingAs($this->owner());
+        $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
+        $receiveUrl = route('owner.orders.purchase-lines.receive', [
+            'order_reference' => $fixture['order_reference'],
+            'purchase_line_id' => $fixture['purchase_line_id'],
+        ]);
+        $payload = [
+            'outlet_id' => $outletId,
+            'expiry_date' => '2027-01-15',
+        ];
+
+        $this->from($detailsUrl)->post($receiveUrl, $payload)->assertSessionHas('status');
+        $this->from($detailsUrl)->post($receiveUrl, $payload)->assertSessionHasErrors('receipt');
+
+        $this->assertSame(1, DB::table('stock_batches')->count());
+        $this->assertSame(1, DB::table('stock_movements')->where('movement_type', 'RECEIPT')->count());
+    }
+
+    public function test_guests_non_owners_and_inactive_owners_cannot_receive_stock(): void
+    {
+        $receiveUrl = route('owner.orders.purchase-lines.receive', [
+            'order_reference' => 'UNKNOWN',
+            'purchase_line_id' => 1,
+        ]);
+        $payload = ['outlet_id' => 1, 'expiry_date' => '2027-01-15'];
+
+        $this->post($receiveUrl, $payload)->assertRedirect(route('login'));
+
+        foreach ([
+            ['role' => 'STAFF', 'is_active' => true],
+            ['role' => 'BUSINESS_OWNER', 'is_active' => false],
+        ] as $attributes) {
+            $user = new User;
+            $user->forceFill($attributes);
+
+            $this->actingAs($user)->post($receiveUrl, $payload)->assertForbidden();
+        }
+    }
+
+    public function test_purchase_line_from_another_order_cannot_receive_stock(): void
+    {
+        $fixture = $this->receivingFixture();
+        DB::table('customer_orders')->insert([
+            'order_reference' => 'ORD-OTHER-RECEIVING',
+            'status' => 'SUBMITTED',
+            'submitted_at' => '2026-12-04 10:00:00',
+            'customer_name' => 'Another Customer',
+            'customer_phone' => '+94770000000',
+        ]);
+        $this->actingAs($this->owner());
+
+        $this->post(route('owner.orders.purchase-lines.receive', [
+            'order_reference' => 'ORD-OTHER-RECEIVING',
+            'purchase_line_id' => $fixture['purchase_line_id'],
+        ]), [
+            'outlet_id' => $this->createOutlet('Demo Receiving Outlet'),
+            'expiry_date' => '2027-01-15',
+        ])->assertNotFound();
+
+        $this->assertSame(0, DB::table('stock_batches')->count());
+        $this->assertSame(0, DB::table('stock_movements')->count());
+    }
+
+    public function test_inactive_or_conflicting_outlets_cannot_receive_a_purchase(): void
+    {
+        $fixture = $this->receivingFixture();
+        $assignedOutletId = $this->createOutlet('Assigned Outlet');
+        $otherOutletId = $this->createOutlet('Other Outlet');
+        $inactiveOutletId = $this->createOutlet('Inactive Outlet', false);
+        DB::table('purchases')
+            ->where('purchase_id', $fixture['purchase_id'])
+            ->update(['receiving_outlet_id' => $assignedOutletId]);
+        $this->actingAs($this->owner());
+        $receiveUrl = route('owner.orders.purchase-lines.receive', [
+            'order_reference' => $fixture['order_reference'],
+            'purchase_line_id' => $fixture['purchase_line_id'],
+        ]);
+        $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
+
+        $this->from($detailsUrl)
+            ->post($receiveUrl, [
+                'outlet_id' => $inactiveOutletId,
+                'expiry_date' => '2027-01-15',
+            ])
+            ->assertSessionHasErrors('outlet_id');
+
+        $this->from($detailsUrl)
+            ->post($receiveUrl, [
+                'outlet_id' => $otherOutletId,
+                'expiry_date' => '2027-01-15',
+            ])
+            ->assertSessionHasErrors('outlet_id');
+
+        $this->assertSame(0, DB::table('stock_batches')->count());
+        $this->assertSame(0, DB::table('stock_movements')->count());
+        $this->assertSame($assignedOutletId, (int) DB::table('purchases')->value('receiving_outlet_id'));
+
+        $this->from($detailsUrl)
+            ->post($receiveUrl, [
+                'outlet_id' => $assignedOutletId,
+                'expiry_date' => '2027-01-15',
+            ])
+            ->assertSessionHas('status');
+
+        $this->assertSame(1, DB::table('stock_batches')->count());
+        $this->assertSame(1, DB::table('stock_movements')->count());
+    }
+
     private function owner(): User
     {
         $user = new User;
@@ -532,6 +691,34 @@ class OwnerOrderDetailsTest extends TestCase
             $table->decimal('agreed_unit_cost', 12, 2);
             $table->unsignedBigInteger('order_line_id')->nullable();
         });
+
+        Schema::create('outlets', function (Blueprint $table) {
+            $table->bigIncrements('outlet_id');
+            $table->string('outlet_name');
+            $table->string('address');
+            $table->boolean('is_active');
+        });
+
+        Schema::create('stock_batches', function (Blueprint $table) {
+            $table->bigIncrements('batch_id');
+            $table->unsignedBigInteger('purchase_line_id');
+            $table->unsignedInteger('quantity_received');
+            $table->unsignedInteger('quantity_remaining');
+            $table->date('expiry_date');
+            $table->dateTime('received_at');
+        });
+
+        Schema::create('stock_movements', function (Blueprint $table) {
+            $table->bigIncrements('movement_id');
+            $table->unsignedBigInteger('batch_id');
+            $table->string('movement_type');
+            $table->bigInteger('quantity_change');
+            $table->dateTime('occurred_at');
+            $table->unsignedBigInteger('performed_by')->nullable();
+            $table->unsignedBigInteger('sale_line_id')->nullable();
+            $table->string('reason')->nullable();
+            $table->unsignedBigInteger('reservation_id')->nullable();
+        });
     }
 
     private function purchaseFixture(string $status = 'SUBMITTED'): array
@@ -571,6 +758,7 @@ class OwnerOrderDetailsTest extends TestCase
         ], 'offer_id');
 
         return [
+            'order_id' => $orderId,
             'order_reference' => 'ORD-PURCHASE',
             'order_line_id' => $orderLineId,
             'variant_id' => $variantId,
@@ -578,5 +766,37 @@ class OwnerOrderDetailsTest extends TestCase
             'supplier_id' => $supplierId,
             'offer_id' => $offerId,
         ];
+    }
+
+    private function receivingFixture(): array
+    {
+        $fixture = $this->purchaseFixture();
+        $purchaseId = DB::table('purchases')->insertGetId([
+            'supplier_id' => $fixture['supplier_id'],
+            'receiving_outlet_id' => null,
+            'recorded_by' => 1,
+            'purchased_at' => '2026-12-04 10:00:00',
+        ], 'purchase_id');
+        $purchaseLineId = DB::table('purchase_lines')->insertGetId([
+            'purchase_id' => $purchaseId,
+            'offer_id' => $fixture['offer_id'],
+            'quantity_ordered' => 5,
+            'agreed_unit_cost' => '40.00',
+            'order_line_id' => $fixture['order_line_id'],
+        ], 'purchase_line_id');
+
+        return $fixture + [
+            'purchase_id' => $purchaseId,
+            'purchase_line_id' => $purchaseLineId,
+        ];
+    }
+
+    private function createOutlet(string $name, bool $isActive = true): int
+    {
+        return DB::table('outlets')->insertGetId([
+            'outlet_name' => $name,
+            'address' => 'Local demo address',
+            'is_active' => $isActive,
+        ], 'outlet_id');
     }
 }
