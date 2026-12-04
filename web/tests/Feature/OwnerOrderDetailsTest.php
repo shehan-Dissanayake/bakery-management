@@ -936,6 +936,139 @@ class OwnerOrderDetailsTest extends TestCase
         $this->assertSame(0, DB::table('stock_movements')->where('movement_type', 'WEBSITE_FULFILLMENT')->count());
     }
 
+    public function test_owner_cancels_submitted_and_sourcing_orders_without_reservations(): void
+    {
+        $fixture = $this->purchaseFixture();
+        $sourcingOrderId = DB::table('customer_orders')->insertGetId([
+            'order_reference' => 'ORD-SOURCING-NO-STOCK',
+            'status' => 'SOURCING',
+            'submitted_at' => '2026-12-04 10:00:00',
+            'customer_name' => 'Another Customer',
+            'customer_phone' => '+94770000000',
+        ], 'order_id');
+        $this->actingAs($this->owner());
+
+        foreach ([
+            $fixture['order_reference'],
+            'ORD-SOURCING-NO-STOCK',
+        ] as $orderReference) {
+            $detailsUrl = route('owner.orders.show', ['order_reference' => $orderReference]);
+
+            $this->get($detailsUrl)
+                ->assertOk()
+                ->assertSee('Cancel this order?', false)
+                ->assertSee('Cancel order');
+
+            $this->from($detailsUrl)
+                ->post(route('owner.orders.cancel', ['order_reference' => $orderReference]))
+                ->assertSessionHas('status', 'Order cancelled and active reservations released.');
+        }
+
+        $this->assertSame('CANCELLED', DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('status'));
+        $this->assertSame('CANCELLED', DB::table('customer_orders')->where('order_id', $sourcingOrderId)->value('status'));
+        $this->assertSame(0, DB::table('stock_reservations')->count());
+        $this->assertSame(0, DB::table('stock_movements')->count());
+
+        $this->get(route('owner.orders.show', ['order_reference' => $fixture['order_reference']]))
+            ->assertOk()
+            ->assertSee('CANCELLED')
+            ->assertDontSee('Cancel order')
+            ->assertDontSee('Confirm order and reserve stock');
+    }
+
+    public function test_cancelling_confirmed_order_releases_reservations_without_changing_stock_or_movements(): void
+    {
+        $fixture = $this->fulfillmentFixture();
+        DB::table('stock_movements')->insert([
+            'batch_id' => $fixture['batch_id'],
+            'movement_type' => 'RECEIPT',
+            'quantity_change' => 5,
+            'occurred_at' => now(),
+            'performed_by' => 1,
+            'sale_line_id' => null,
+            'reason' => 'Test receipt',
+            'reservation_id' => null,
+        ]);
+        $this->actingAs($this->owner());
+        $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
+
+        $this->from($detailsUrl)
+            ->post(route('owner.orders.cancel', ['order_reference' => $fixture['order_reference']]))
+            ->assertRedirect($detailsUrl)
+            ->assertSessionHas('status', 'Order cancelled and active reservations released.');
+
+        $reservation = DB::table('stock_reservations')
+            ->where('reservation_id', $fixture['reservation_id'])
+            ->first();
+
+        $this->assertSame('CANCELLED', DB::table('customer_orders')->value('status'));
+        $this->assertSame('RELEASED', $reservation->status);
+        $this->assertNotNull($reservation->closed_at);
+        $this->assertSame(5, (int) DB::table('stock_batches')->where('batch_id', $fixture['batch_id'])->value('quantity_remaining'));
+        $this->assertSame(1, DB::table('stock_movements')->count());
+        $this->assertSame('RECEIPT', DB::table('stock_movements')->value('movement_type'));
+        $this->assertSame(1, DB::table('purchases')->count());
+
+        $this->get($detailsUrl)
+            ->assertOk()
+            ->assertSee('CANCELLED')
+            ->assertSee('<td>0</td>', false)
+            ->assertDontSee('Cancel order')
+            ->assertDontSee('Mark as fulfilled');
+    }
+
+    public function test_repeated_cancellation_is_a_harmless_no_op(): void
+    {
+        $fixture = $this->purchaseFixture();
+        $this->actingAs($this->owner());
+        $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
+        $cancelUrl = route('owner.orders.cancel', ['order_reference' => $fixture['order_reference']]);
+
+        $this->from($detailsUrl)->post($cancelUrl)->assertSessionHas('status', 'Order cancelled and active reservations released.');
+        $this->from($detailsUrl)->post($cancelUrl)->assertSessionHas('status', 'Order was already cancelled.');
+
+        $this->assertSame('CANCELLED', DB::table('customer_orders')->value('status'));
+        $this->assertSame(0, DB::table('stock_reservations')->count());
+        $this->assertSame(0, DB::table('stock_movements')->count());
+    }
+
+    public function test_fulfilled_order_cannot_be_cancelled(): void
+    {
+        $fixture = $this->fulfillmentFixture();
+        $this->actingAs($this->owner());
+        $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
+
+        $this->from($detailsUrl)
+            ->post(route('owner.orders.fulfill', ['order_reference' => $fixture['order_reference']]))
+            ->assertSessionHas('status');
+
+        $this->from($detailsUrl)
+            ->post(route('owner.orders.cancel', ['order_reference' => $fixture['order_reference']]))
+            ->assertSessionHasErrors('order');
+
+        $this->assertSame('FULFILLED', DB::table('customer_orders')->value('status'));
+        $this->assertSame('FULFILLED', DB::table('stock_reservations')->value('status'));
+        $this->assertSame(0, (int) DB::table('stock_batches')->value('quantity_remaining'));
+        $this->assertSame(1, DB::table('stock_movements')->where('movement_type', 'WEBSITE_FULFILLMENT')->count());
+    }
+
+    public function test_guests_non_owners_and_inactive_owners_cannot_cancel_orders(): void
+    {
+        $cancelUrl = route('owner.orders.cancel', ['order_reference' => 'UNKNOWN']);
+
+        $this->post($cancelUrl)->assertRedirect(route('login'));
+
+        foreach ([
+            ['role' => 'STAFF', 'is_active' => true],
+            ['role' => 'BUSINESS_OWNER', 'is_active' => false],
+        ] as $attributes) {
+            $user = new User;
+            $user->forceFill($attributes);
+
+            $this->actingAs($user)->post($cancelUrl)->assertForbidden();
+        }
+    }
+
     private function owner(): User
     {
         $user = new User;

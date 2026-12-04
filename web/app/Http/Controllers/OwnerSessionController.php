@@ -239,6 +239,7 @@ class OwnerSessionController extends Controller
             'can_record_purchases' => in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
             'can_confirm_order' => in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
             'can_fulfill_order' => $order->status === 'CONFIRMED',
+            'can_cancel_order' => in_array($order->status, ['SUBMITTED', 'SOURCING', 'CONFIRMED'], true),
         ]);
     }
 
@@ -571,6 +572,110 @@ class OwnerSessionController extends Controller
         return redirect()
             ->route('owner.orders.show', ['order_reference' => $order_reference])
             ->with('status', 'Order marked as fulfilled.');
+    }
+
+    public function cancelOrder(Request $request, string $order_reference): RedirectResponse
+    {
+        $owner = $request->user();
+
+        abort_unless($owner->role === 'BUSINESS_OWNER' && $owner->is_active, 403);
+
+        $cancelled = DB::transaction(function () use ($order_reference): bool {
+            $order = DB::table('customer_orders')
+                ->where('order_reference', $order_reference)
+                ->lockForUpdate()
+                ->first([
+                    'order_id',
+                    'status',
+                ]);
+
+            abort_if($order === null, 404);
+
+            if ($order->status === 'CANCELLED') {
+                return false;
+            }
+
+            if ($order->status === 'FULFILLED') {
+                throw ValidationException::withMessages([
+                    'order' => 'A fulfilled order cannot be cancelled.',
+                ]);
+            }
+
+            if (! in_array($order->status, ['SUBMITTED', 'SOURCING', 'CONFIRMED'], true)) {
+                throw ValidationException::withMessages([
+                    'order' => 'Only submitted, sourcing, or confirmed orders can be cancelled.',
+                ]);
+            }
+
+            $lines = DB::table('customer_order_lines')
+                ->where('order_id', $order->order_id)
+                ->orderBy('order_line_id')
+                ->lockForUpdate()
+                ->get(['order_line_id']);
+            $lineIds = $lines->pluck('order_line_id');
+
+            if ($lineIds->isNotEmpty()) {
+                $candidateReservations = DB::table('stock_reservations')
+                    ->whereIn('order_line_id', $lineIds)
+                    ->where('status', 'ACTIVE')
+                    ->orderBy('reservation_id')
+                    ->get(['reservation_id', 'batch_id']);
+
+                if ($candidateReservations->isNotEmpty()) {
+                    $batchIds = $candidateReservations->pluck('batch_id')->unique()->sort()->values();
+                    $batches = DB::table('stock_batches')
+                        ->whereIn('batch_id', $batchIds)
+                        ->orderBy('batch_id')
+                        ->lockForUpdate()
+                        ->get(['batch_id']);
+
+                    if ($batches->count() !== $batchIds->count()) {
+                        throw ValidationException::withMessages([
+                            'order' => 'An active reservation references a missing stock batch. The order was not cancelled.',
+                        ]);
+                    }
+
+                    $activeReservations = DB::table('stock_reservations')
+                        ->whereIn('batch_id', $batchIds)
+                        ->where('status', 'ACTIVE')
+                        ->orderBy('reservation_id')
+                        ->lockForUpdate()
+                        ->get(['reservation_id', 'order_line_id']);
+                    $orderReservations = $activeReservations
+                        ->whereIn('order_line_id', $lineIds)
+                        ->values();
+                    $closedAt = now();
+
+                    foreach ($orderReservations as $reservation) {
+                        $updated = DB::table('stock_reservations')
+                            ->where('reservation_id', $reservation->reservation_id)
+                            ->where('status', 'ACTIVE')
+                            ->update([
+                                'status' => 'RELEASED',
+                                'closed_at' => $closedAt,
+                            ]);
+
+                        if ($updated !== 1) {
+                            throw ValidationException::withMessages([
+                                'order' => 'An active reservation changed while the order was being cancelled. No changes were saved.',
+                            ]);
+                        }
+                    }
+                }
+            }
+
+            DB::table('customer_orders')
+                ->where('order_id', $order->order_id)
+                ->update(['status' => 'CANCELLED']);
+
+            return true;
+        }, 3);
+
+        return redirect()
+            ->route('owner.orders.show', ['order_reference' => $order_reference])
+            ->with('status', $cancelled
+                ? 'Order cancelled and active reservations released.'
+                : 'Order was already cancelled.');
     }
 
     public function receivePurchaseStock(Request $request, string $order_reference, int $purchase_line_id): RedirectResponse
