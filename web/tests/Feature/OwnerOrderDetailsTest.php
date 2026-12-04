@@ -213,6 +213,246 @@ class OwnerOrderDetailsTest extends TestCase
             ->assertSee('No active supplier offers for this item.');
     }
 
+    public function test_active_owner_can_record_the_full_order_line_quantity_at_the_current_offer_cost(): void
+    {
+        $fixture = $this->purchaseFixture();
+        $tieSupplierId = DB::table('suppliers')->insertGetId([
+            'name' => 'Tied Demo Supplier',
+            'is_active' => true,
+        ], 'supplier_id');
+        $tieOfferId = DB::table('supplier_offers')->insertGetId([
+            'supplier_id' => $tieSupplierId,
+            'variant_id' => $fixture['variant_id'],
+            'unit_cost' => '40.00',
+            'is_active' => true,
+        ], 'offer_id');
+        $this->actingAs($this->owner());
+
+        $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
+        $this->get($detailsUrl)
+            ->assertOk()
+            ->assertSee('Record purchase with Demo Purchase Supplier at Rs. 40.00')
+            ->assertSee('Record purchase with Tied Demo Supplier at Rs. 40.00');
+
+        $this->from($detailsUrl)
+            ->post(route('owner.orders.purchase.store', [
+                'order_reference' => $fixture['order_reference'],
+                'order_line_id' => $fixture['order_line_id'],
+            ]), [
+                'offer_id' => $tieOfferId,
+                'displayed_unit_cost' => '40.00',
+            ])
+            ->assertRedirect($detailsUrl)
+            ->assertSessionHas('status', 'Supplier purchase recorded.');
+
+        $purchase = DB::table('purchases')->first();
+        $purchaseLine = DB::table('purchase_lines')->first();
+
+        $this->assertNotNull($purchase);
+        $this->assertSame($tieSupplierId, (int) $purchase->supplier_id);
+        $this->assertNull($purchase->receiving_outlet_id);
+        $this->assertSame(1, (int) $purchase->recorded_by);
+        $this->assertNotNull($purchaseLine);
+        $this->assertSame($tieOfferId, (int) $purchaseLine->offer_id);
+        $this->assertSame(5, (int) $purchaseLine->quantity_ordered);
+        $this->assertSame($fixture['order_line_id'], (int) $purchaseLine->order_line_id);
+        $this->assertDatabaseHas('purchase_lines', [
+            'purchase_id' => $purchase->purchase_id,
+            'agreed_unit_cost' => '40.00',
+        ]);
+
+        $this->get($detailsUrl)
+            ->assertOk()
+            ->assertSee('Recorded supplier purchase: Tied Demo Supplier')
+            ->assertSee('quantity 5')
+            ->assertSee('agreed unit cost Rs. 40.00')
+            ->assertDontSee('Record purchase with Tied Demo Supplier');
+    }
+
+    public function test_duplicate_submission_records_only_one_purchase_for_an_order_line(): void
+    {
+        $fixture = $this->purchaseFixture();
+        $this->actingAs($this->owner());
+        $purchaseUrl = route('owner.orders.purchase.store', [
+            'order_reference' => $fixture['order_reference'],
+            'order_line_id' => $fixture['order_line_id'],
+        ]);
+        $payload = [
+            'offer_id' => $fixture['offer_id'],
+            'displayed_unit_cost' => '40.00',
+        ];
+
+        $this->from(route('owner.orders.show', ['order_reference' => $fixture['order_reference']]))
+            ->post($purchaseUrl, $payload)
+            ->assertSessionHas('status');
+
+        $this->from(route('owner.orders.show', ['order_reference' => $fixture['order_reference']]))
+            ->post($purchaseUrl, $payload)
+            ->assertSessionHasErrors('purchase');
+
+        $this->assertSame(1, DB::table('purchases')->count());
+        $this->assertSame(1, DB::table('purchase_lines')->count());
+    }
+
+    public function test_guests_non_owners_and_inactive_owners_cannot_record_a_purchase(): void
+    {
+        $purchaseUrl = route('owner.orders.purchase.store', [
+            'order_reference' => 'UNKNOWN',
+            'order_line_id' => 1,
+        ]);
+
+        $this->post($purchaseUrl)
+            ->assertRedirect(route('login'));
+
+        foreach ([
+            ['role' => 'STAFF', 'is_active' => true],
+            ['role' => 'BUSINESS_OWNER', 'is_active' => false],
+        ] as $attributes) {
+            $user = new User;
+            $user->forceFill($attributes);
+
+            $this->actingAs($user)->post($purchaseUrl)->assertForbidden();
+        }
+    }
+
+    public function test_ineligible_offers_and_lines_from_another_order_cannot_be_purchased(): void
+    {
+        $fixture = $this->purchaseFixture();
+        $otherVariantId = DB::table('product_variants')->insertGetId([
+            'product_id' => $fixture['product_id'],
+            'weight_grams' => '100.000',
+            'sku' => 'PLAIN-100',
+        ], 'variant_id');
+        $higherPriceSupplierId = DB::table('suppliers')->insertGetId([
+            'name' => 'Higher Price Supplier',
+            'is_active' => true,
+        ], 'supplier_id');
+        $inactiveOfferSupplierId = DB::table('suppliers')->insertGetId([
+            'name' => 'Inactive Offer Supplier',
+            'is_active' => true,
+        ], 'supplier_id');
+        $inactiveSupplierId = DB::table('suppliers')->insertGetId([
+            'name' => 'Inactive Supplier',
+            'is_active' => false,
+        ], 'supplier_id');
+        $otherVariantSupplierId = DB::table('suppliers')->insertGetId([
+            'name' => 'Other Variant Supplier',
+            'is_active' => true,
+        ], 'supplier_id');
+
+        $ineligibleOffers = [
+            DB::table('supplier_offers')->insertGetId([
+                'supplier_id' => $higherPriceSupplierId,
+                'variant_id' => $fixture['variant_id'],
+                'unit_cost' => '45.00',
+                'is_active' => true,
+            ], 'offer_id') => '45.00',
+            DB::table('supplier_offers')->insertGetId([
+                'supplier_id' => $inactiveOfferSupplierId,
+                'variant_id' => $fixture['variant_id'],
+                'unit_cost' => '1.00',
+                'is_active' => false,
+            ], 'offer_id') => '1.00',
+            DB::table('supplier_offers')->insertGetId([
+                'supplier_id' => $inactiveSupplierId,
+                'variant_id' => $fixture['variant_id'],
+                'unit_cost' => '2.00',
+                'is_active' => true,
+            ], 'offer_id') => '2.00',
+            DB::table('supplier_offers')->insertGetId([
+                'supplier_id' => $otherVariantSupplierId,
+                'variant_id' => $otherVariantId,
+                'unit_cost' => '3.00',
+                'is_active' => true,
+            ], 'offer_id') => '3.00',
+        ];
+        $orderId = DB::table('customer_orders')->insertGetId([
+            'order_reference' => 'ORD-OTHER',
+            'status' => 'SUBMITTED',
+            'submitted_at' => '2026-12-04 10:00:00',
+            'customer_name' => 'Another Customer',
+            'customer_phone' => '+94770000000',
+        ], 'order_id');
+        $otherOrderLineId = DB::table('customer_order_lines')->insertGetId([
+            'order_id' => $orderId,
+            'variant_id' => $fixture['variant_id'],
+            'quantity_ordered' => 1,
+            'selling_unit_price' => '60.00',
+        ], 'order_line_id');
+
+        $this->actingAs($this->owner());
+        $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
+        $purchaseUrl = route('owner.orders.purchase.store', [
+            'order_reference' => $fixture['order_reference'],
+            'order_line_id' => $fixture['order_line_id'],
+        ]);
+
+        foreach ($ineligibleOffers as $offerId => $displayedUnitCost) {
+            $this->from($detailsUrl)
+                ->post($purchaseUrl, [
+                    'offer_id' => $offerId,
+                    'displayed_unit_cost' => $displayedUnitCost,
+                ])
+                ->assertSessionHasErrors('offer_id');
+        }
+
+        $this->post(route('owner.orders.purchase.store', [
+            'order_reference' => $fixture['order_reference'],
+            'order_line_id' => $otherOrderLineId,
+        ]), [
+            'offer_id' => $fixture['offer_id'],
+            'displayed_unit_cost' => '40.00',
+        ])->assertNotFound();
+
+        $this->assertSame(0, DB::table('purchases')->count());
+        $this->assertSame(0, DB::table('purchase_lines')->count());
+    }
+
+    public function test_changed_offer_price_requires_review_before_recording(): void
+    {
+        $fixture = $this->purchaseFixture();
+        DB::table('supplier_offers')
+            ->where('offer_id', $fixture['offer_id'])
+            ->update(['unit_cost' => '42.00']);
+        $this->actingAs($this->owner());
+        $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
+
+        $this->followingRedirects()
+            ->from($detailsUrl)
+            ->post(route('owner.orders.purchase.store', [
+                'order_reference' => $fixture['order_reference'],
+                'order_line_id' => $fixture['order_line_id'],
+            ]), [
+                'offer_id' => $fixture['offer_id'],
+                'displayed_unit_cost' => '40.00',
+            ])
+            ->assertOk()
+            ->assertSee('Rs. 42.00')
+            ->assertSee('Supplier prices have changed. Review the current lowest offers before recording a purchase.');
+
+        $this->assertSame(0, DB::table('purchases')->count());
+        $this->assertSame(0, DB::table('purchase_lines')->count());
+    }
+
+    public function test_purchase_cannot_be_recorded_for_an_order_outside_submitted_or_sourcing(): void
+    {
+        $fixture = $this->purchaseFixture('CONFIRMED');
+        $this->actingAs($this->owner());
+
+        $this->from(route('owner.orders.show', ['order_reference' => $fixture['order_reference']]))
+            ->post(route('owner.orders.purchase.store', [
+                'order_reference' => $fixture['order_reference'],
+                'order_line_id' => $fixture['order_line_id'],
+            ]), [
+                'offer_id' => $fixture['offer_id'],
+                'displayed_unit_cost' => '40.00',
+            ])
+            ->assertSessionHasErrors('order');
+
+        $this->assertSame(0, DB::table('purchases')->count());
+        $this->assertSame(0, DB::table('purchase_lines')->count());
+    }
+
     private function owner(): User
     {
         $user = new User;
@@ -275,5 +515,68 @@ class OwnerOrderDetailsTest extends TestCase
             $table->decimal('unit_cost', 12, 2);
             $table->boolean('is_active');
         });
+
+        Schema::create('purchases', function (Blueprint $table) {
+            $table->bigIncrements('purchase_id');
+            $table->unsignedBigInteger('supplier_id');
+            $table->unsignedBigInteger('receiving_outlet_id')->nullable();
+            $table->unsignedBigInteger('recorded_by');
+            $table->dateTime('purchased_at');
+        });
+
+        Schema::create('purchase_lines', function (Blueprint $table) {
+            $table->bigIncrements('purchase_line_id');
+            $table->unsignedBigInteger('purchase_id');
+            $table->unsignedBigInteger('offer_id');
+            $table->unsignedInteger('quantity_ordered');
+            $table->decimal('agreed_unit_cost', 12, 2);
+            $table->unsignedBigInteger('order_line_id')->nullable();
+        });
+    }
+
+    private function purchaseFixture(string $status = 'SUBMITTED'): array
+    {
+        $this->createOrderTables();
+        $orderId = DB::table('customer_orders')->insertGetId([
+            'order_reference' => 'ORD-PURCHASE',
+            'status' => $status,
+            'submitted_at' => '2026-12-04 10:00:00',
+            'customer_name' => 'A Customer',
+            'customer_phone' => '+94771234567',
+        ], 'order_id');
+        $productId = DB::table('products')->insertGetId([
+            'name' => 'Plain Bun',
+            'is_active' => true,
+        ], 'product_id');
+        $variantId = DB::table('product_variants')->insertGetId([
+            'product_id' => $productId,
+            'weight_grams' => '60.000',
+            'sku' => 'PLAIN-60',
+        ], 'variant_id');
+        $orderLineId = DB::table('customer_order_lines')->insertGetId([
+            'order_id' => $orderId,
+            'variant_id' => $variantId,
+            'quantity_ordered' => 5,
+            'selling_unit_price' => '60.00',
+        ], 'order_line_id');
+        $supplierId = DB::table('suppliers')->insertGetId([
+            'name' => 'Demo Purchase Supplier',
+            'is_active' => true,
+        ], 'supplier_id');
+        $offerId = DB::table('supplier_offers')->insertGetId([
+            'supplier_id' => $supplierId,
+            'variant_id' => $variantId,
+            'unit_cost' => '40.00',
+            'is_active' => true,
+        ], 'offer_id');
+
+        return [
+            'order_reference' => 'ORD-PURCHASE',
+            'order_line_id' => $orderLineId,
+            'variant_id' => $variantId,
+            'product_id' => $productId,
+            'supplier_id' => $supplierId,
+            'offer_id' => $offerId,
+        ];
     }
 }

@@ -6,6 +6,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
 class OwnerSessionController extends Controller
@@ -85,6 +86,7 @@ class OwnerSessionController extends Controller
                 'p.name as product_name',
                 'v.weight_grams',
                 'l.variant_id',
+                'l.order_line_id',
                 'l.quantity_ordered',
                 'l.selling_unit_price',
             ])
@@ -120,6 +122,7 @@ class OwnerSessionController extends Controller
                 ->orderBy('s.name')
                 ->orderBy('o.offer_id')
                 ->get([
+                    'o.offer_id',
                     'o.variant_id',
                     'o.unit_cost',
                     's.name as supplier_name',
@@ -141,6 +144,7 @@ class OwnerSessionController extends Controller
             $line->offers = $offers->map(function ($offer) use ($lowestPriceMinorUnits, $lowestPriceCount) {
                 $offerPriceMinorUnits = $this->toMinorUnits((string) $offer->unit_cost);
                 $offer->formatted_unit_cost = $this->formatMinorUnits($offerPriceMinorUnits);
+                $offer->displayed_unit_cost = $this->minorUnitsToDecimal($offerPriceMinorUnits);
                 $offer->is_lowest_price = $offerPriceMinorUnits === $lowestPriceMinorUnits;
                 $offer->lowest_price_is_tied = $offer->is_lowest_price && $lowestPriceCount > 1;
 
@@ -148,11 +152,144 @@ class OwnerSessionController extends Controller
             });
         });
 
+        $purchasesByOrderLine = collect();
+
+        if ($lines->isNotEmpty()) {
+            $purchasesByOrderLine = DB::table('purchase_lines as pl')
+                ->join('purchases as pu', 'pu.purchase_id', '=', 'pl.purchase_id')
+                ->join('suppliers as s', 's.supplier_id', '=', 'pu.supplier_id')
+                ->whereIn('pl.order_line_id', $lines->pluck('order_line_id'))
+                ->orderBy('pl.purchase_line_id')
+                ->get([
+                    'pl.order_line_id',
+                    'pl.quantity_ordered',
+                    'pl.agreed_unit_cost',
+                    's.name as supplier_name',
+                ])
+                ->groupBy('order_line_id');
+        }
+
+        $lines->each(function ($line) use ($purchasesByOrderLine) {
+            $line->recorded_purchases = $purchasesByOrderLine
+                ->get($line->order_line_id, collect())
+                ->map(function ($purchase) {
+                    $purchase->formatted_agreed_unit_cost = $this->formatMinorUnits(
+                        $this->toMinorUnits((string) $purchase->agreed_unit_cost),
+                    );
+
+                    return $purchase;
+                });
+        });
+
         return view('owner.order-details', [
             'order' => $order,
             'lines' => $lines,
             'formatted_order_total' => $this->formatMinorUnits($totalMinorUnits),
+            'can_record_purchases' => in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
         ]);
+    }
+
+    public function recordPurchase(Request $request, string $order_reference, int $order_line_id): RedirectResponse
+    {
+        $owner = $request->user();
+
+        abort_unless($owner->role === 'BUSINESS_OWNER' && $owner->is_active, 403);
+
+        $data = $request->validate([
+            'offer_id' => ['required', 'integer', 'min:1'],
+            'displayed_unit_cost' => ['required', 'regex:/\A[0-9]+\.[0-9]{2}\z/'],
+        ]);
+
+        DB::transaction(function () use ($data, $order_reference, $order_line_id, $owner): void {
+            $order = DB::table('customer_orders')
+                ->where('order_reference', $order_reference)
+                ->lockForUpdate()
+                ->first(['order_id', 'status']);
+
+            abort_if($order === null, 404);
+
+            $line = DB::table('customer_order_lines')
+                ->where('order_id', $order->order_id)
+                ->where('order_line_id', $order_line_id)
+                ->lockForUpdate()
+                ->first(['order_line_id', 'variant_id', 'quantity_ordered']);
+
+            abort_if($line === null, 404);
+
+            if (! in_array($order->status, ['SUBMITTED', 'SOURCING'], true)) {
+                throw ValidationException::withMessages([
+                    'order' => 'Purchases can only be recorded while the order is submitted or sourcing.',
+                ]);
+            }
+
+            $existingPurchase = DB::table('purchase_lines')
+                ->where('order_line_id', $line->order_line_id)
+                ->lockForUpdate()
+                ->first(['purchase_line_id']);
+
+            if ($existingPurchase !== null) {
+                throw ValidationException::withMessages([
+                    'purchase' => 'A purchase has already been recorded for this order line.',
+                ]);
+            }
+
+            $eligibleOffers = DB::table('supplier_offers as o')
+                ->join('suppliers as s', 's.supplier_id', '=', 'o.supplier_id')
+                ->where('o.variant_id', $line->variant_id)
+                ->where('o.is_active', true)
+                ->where('s.is_active', true)
+                ->orderBy('o.unit_cost')
+                ->orderBy('s.name')
+                ->orderBy('o.offer_id')
+                ->lockForUpdate()
+                ->get([
+                    'o.offer_id',
+                    'o.supplier_id',
+                    'o.unit_cost',
+                ]);
+
+            $selectedOffer = $eligibleOffers->first(
+                fn ($offer) => (int) $offer->offer_id === (int) $data['offer_id'],
+            );
+
+            if ($selectedOffer === null) {
+                throw ValidationException::withMessages([
+                    'offer_id' => 'Supplier offers have changed. Review the current offers before recording a purchase.',
+                ]);
+            }
+
+            $selectedPriceMinorUnits = $this->toMinorUnits((string) $selectedOffer->unit_cost);
+            $lowestPriceMinorUnits = $this->toMinorUnits((string) $eligibleOffers->first()->unit_cost);
+            $displayedPriceMinorUnits = $this->toMinorUnits($data['displayed_unit_cost']);
+
+            if (
+                $selectedPriceMinorUnits !== $lowestPriceMinorUnits
+                || $selectedPriceMinorUnits !== $displayedPriceMinorUnits
+            ) {
+                throw ValidationException::withMessages([
+                    'offer_id' => 'Supplier prices have changed. Review the current lowest offers before recording a purchase.',
+                ]);
+            }
+
+            $purchaseId = DB::table('purchases')->insertGetId([
+                'supplier_id' => $selectedOffer->supplier_id,
+                'receiving_outlet_id' => null,
+                'recorded_by' => $owner->getAuthIdentifier(),
+                'purchased_at' => now(),
+            ], 'purchase_id');
+
+            DB::table('purchase_lines')->insert([
+                'purchase_id' => $purchaseId,
+                'offer_id' => $selectedOffer->offer_id,
+                'quantity_ordered' => $line->quantity_ordered,
+                'agreed_unit_cost' => $selectedOffer->unit_cost,
+                'order_line_id' => $line->order_line_id,
+            ]);
+        });
+
+        return redirect()
+            ->route('owner.orders.show', ['order_reference' => $order_reference])
+            ->with('status', 'Supplier purchase recorded.');
     }
 
     public function destroy(Request $request): RedirectResponse
@@ -234,5 +371,12 @@ class OwnerSessionController extends Controller
         $whole = preg_replace('/\B(?=(\d{3})+(?!\d))/', ',', $whole);
 
         return $whole.'.'.$fraction;
+    }
+
+    private function minorUnitsToDecimal(string $minorUnits): string
+    {
+        $minorUnits = str_pad($minorUnits, 3, '0', STR_PAD_LEFT);
+
+        return substr($minorUnits, 0, -2).'.'.substr($minorUnits, -2);
     }
 }
