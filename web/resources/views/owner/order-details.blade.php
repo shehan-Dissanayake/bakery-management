@@ -27,6 +27,14 @@
         <p><strong>Submitted at:</strong> {{ $order->submitted_at }}</p>
         <p><strong>Customer name:</strong> {{ $order->customer_name }}</p>
         <p><strong>Phone number:</strong> {{ $order->customer_phone }}</p>
+        <p><strong>Fulfilling outlet:</strong> {{ $order->fulfilling_outlet_name ?? 'Not assigned' }}</p>
+
+        @if ($can_confirm_order)
+            <form method="POST" action="{{ route('owner.orders.confirm', ['order_reference' => $order->order_reference]) }}">
+                @csrf
+                <button type="submit">Confirm order and reserve stock</button>
+            </form>
+        @endif
 
         <h2>Order lines</h2>
         @if ($lines->isEmpty())
@@ -40,6 +48,7 @@
                         <th scope="col">Quantity</th>
                         <th scope="col">Unit price</th>
                         <th scope="col">Line total</th>
+                        <th scope="col">Reserved quantity</th>
                         <th scope="col">Active supplier offers</th>
                     </tr>
                 </thead>
@@ -51,6 +60,7 @@
                             <td>{{ $line->quantity_ordered }}</td>
                             <td>Rs. {{ $line->formatted_unit_price }}</td>
                             <td>Rs. {{ $line->formatted_line_total }}</td>
+                            <td>{{ $line->reserved_quantity }}</td>
                             <td>
                                 @if ($line->recorded_purchases->isNotEmpty())
                                     <ul>
