@@ -786,6 +786,156 @@ class OwnerOrderDetailsTest extends TestCase
         }
     }
 
+    public function test_active_owner_fulfills_order_and_records_one_movement_per_reservation(): void
+    {
+        $fixture = $this->fulfillmentFixture();
+        $this->actingAs($this->owner());
+        $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
+
+        $this->from($detailsUrl)
+            ->post(route('owner.orders.fulfill', ['order_reference' => $fixture['order_reference']]))
+            ->assertRedirect($detailsUrl)
+            ->assertSessionHas('status', 'Order marked as fulfilled.');
+
+        $reservation = DB::table('stock_reservations')
+            ->where('reservation_id', $fixture['reservation_id'])
+            ->first();
+        $movement = DB::table('stock_movements')
+            ->where('reservation_id', $fixture['reservation_id'])
+            ->first();
+
+        $this->assertSame('FULFILLED', DB::table('customer_orders')->value('status'));
+        $this->assertSame(0, (int) DB::table('stock_batches')->value('quantity_remaining'));
+        $this->assertSame('FULFILLED', $reservation->status);
+        $this->assertNotNull($reservation->closed_at);
+        $this->assertNotNull($movement);
+        $this->assertSame('WEBSITE_FULFILLMENT', $movement->movement_type);
+        $this->assertSame(-5, (int) $movement->quantity_change);
+        $this->assertSame(1, (int) $movement->performed_by);
+        $this->assertSame($fixture['reservation_id'], (int) $movement->reservation_id);
+        $this->assertSame(1, DB::table('stock_movements')->where('movement_type', 'WEBSITE_FULFILLMENT')->count());
+
+        $this->get($detailsUrl)
+            ->assertOk()
+            ->assertSee('FULFILLED')
+            ->assertDontSee('Mark as fulfilled');
+    }
+
+    public function test_repeated_fulfillment_does_not_deduct_stock_or_record_another_movement(): void
+    {
+        $fixture = $this->fulfillmentFixture();
+        $this->actingAs($this->owner());
+        $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
+        $fulfillUrl = route('owner.orders.fulfill', ['order_reference' => $fixture['order_reference']]);
+
+        $this->from($detailsUrl)->post($fulfillUrl)->assertSessionHas('status');
+        $this->from($detailsUrl)->post($fulfillUrl)->assertSessionHasErrors('fulfillment');
+
+        $this->assertSame('FULFILLED', DB::table('customer_orders')->value('status'));
+        $this->assertSame(0, (int) DB::table('stock_batches')->value('quantity_remaining'));
+        $this->assertSame(1, DB::table('stock_movements')->where('movement_type', 'WEBSITE_FULFILLMENT')->count());
+    }
+
+    public function test_guests_non_owners_and_inactive_owners_cannot_fulfill_orders(): void
+    {
+        $fulfillUrl = route('owner.orders.fulfill', ['order_reference' => 'UNKNOWN']);
+
+        $this->post($fulfillUrl)->assertRedirect(route('login'));
+
+        foreach ([
+            ['role' => 'STAFF', 'is_active' => true],
+            ['role' => 'BUSINESS_OWNER', 'is_active' => false],
+        ] as $attributes) {
+            $user = new User;
+            $user->forceFill($attributes);
+
+            $this->actingAs($user)->post($fulfillUrl)->assertForbidden();
+        }
+    }
+
+    public function test_expired_or_inconsistent_reserved_stock_is_not_fulfilled(): void
+    {
+        $expiredFixture = $this->fulfillmentFixture(today()->subDay()->toDateString());
+        $this->actingAs($this->owner());
+        $expiredUrl = route('owner.orders.fulfill', ['order_reference' => $expiredFixture['order_reference']]);
+
+        $this->from(route('owner.orders.show', ['order_reference' => $expiredFixture['order_reference']]))
+            ->post($expiredUrl)
+            ->assertSessionHasErrors('fulfillment');
+
+        $this->assertSame('CONFIRMED', DB::table('customer_orders')->value('status'));
+        $this->assertSame(5, (int) DB::table('stock_batches')->value('quantity_remaining'));
+        $this->assertSame('ACTIVE', DB::table('stock_reservations')->value('status'));
+        $this->assertSame(0, DB::table('stock_movements')->where('movement_type', 'WEBSITE_FULFILLMENT')->count());
+
+        DB::table('stock_batches')
+            ->where('batch_id', $expiredFixture['batch_id'])
+            ->update(['expiry_date' => today()->addDays(30)->toDateString()]);
+        $otherOutletId = $this->createOutlet('Other Fulfillment Outlet');
+        DB::table('purchases')
+            ->where('purchase_id', $expiredFixture['purchase_id'])
+            ->update(['receiving_outlet_id' => $otherOutletId]);
+
+        $this->from(route('owner.orders.show', ['order_reference' => $expiredFixture['order_reference']]))
+            ->post($expiredUrl)
+            ->assertSessionHasErrors('fulfillment');
+
+        $this->assertSame('CONFIRMED', DB::table('customer_orders')->value('status'));
+        $this->assertSame(5, (int) DB::table('stock_batches')->value('quantity_remaining'));
+        $this->assertSame('ACTIVE', DB::table('stock_reservations')->value('status'));
+        $this->assertSame(0, DB::table('stock_movements')->where('movement_type', 'WEBSITE_FULFILLMENT')->count());
+    }
+
+    public function test_failure_on_one_line_rolls_back_all_fulfillment_changes(): void
+    {
+        $fixture = $this->fulfillmentFixture();
+        $secondLineId = DB::table('customer_order_lines')->insertGetId([
+            'order_id' => $fixture['order_id'],
+            'variant_id' => $fixture['variant_id'],
+            'quantity_ordered' => 1,
+            'selling_unit_price' => '60.00',
+        ], 'order_line_id');
+        $secondPurchaseId = DB::table('purchases')->insertGetId([
+            'supplier_id' => $fixture['supplier_id'],
+            'receiving_outlet_id' => $fixture['outlet_id'],
+            'recorded_by' => 1,
+            'purchased_at' => now(),
+        ], 'purchase_id');
+        $secondPurchaseLineId = DB::table('purchase_lines')->insertGetId([
+            'purchase_id' => $secondPurchaseId,
+            'offer_id' => $fixture['offer_id'],
+            'quantity_ordered' => 1,
+            'agreed_unit_cost' => '40.00',
+            'order_line_id' => $secondLineId,
+        ], 'purchase_line_id');
+        $secondBatchId = DB::table('stock_batches')->insertGetId([
+            'purchase_line_id' => $secondPurchaseLineId,
+            'quantity_received' => 1,
+            'quantity_remaining' => 1,
+            'expiry_date' => today()->subDay()->toDateString(),
+            'received_at' => now(),
+        ], 'batch_id');
+        DB::table('stock_reservations')->insert([
+            'order_line_id' => $secondLineId,
+            'batch_id' => $secondBatchId,
+            'quantity_reserved' => 1,
+            'status' => 'ACTIVE',
+            'reserved_at' => now(),
+            'closed_at' => null,
+        ]);
+        $this->actingAs($this->owner());
+
+        $this->from(route('owner.orders.show', ['order_reference' => $fixture['order_reference']]))
+            ->post(route('owner.orders.fulfill', ['order_reference' => $fixture['order_reference']]))
+            ->assertSessionHasErrors('fulfillment');
+
+        $this->assertSame('CONFIRMED', DB::table('customer_orders')->value('status'));
+        $this->assertSame(5, (int) DB::table('stock_batches')->where('batch_id', $fixture['batch_id'])->value('quantity_remaining'));
+        $this->assertSame(1, (int) DB::table('stock_batches')->where('batch_id', $secondBatchId)->value('quantity_remaining'));
+        $this->assertSame(2, DB::table('stock_reservations')->where('status', 'ACTIVE')->count());
+        $this->assertSame(0, DB::table('stock_movements')->where('movement_type', 'WEBSITE_FULFILLMENT')->count());
+    }
+
     private function owner(): User
     {
         $user = new User;
@@ -893,6 +1043,7 @@ class OwnerOrderDetailsTest extends TestCase
             $table->unsignedBigInteger('sale_line_id')->nullable();
             $table->string('reason')->nullable();
             $table->unsignedBigInteger('reservation_id')->nullable();
+            $table->unique('reservation_id');
         });
 
         Schema::create('stock_reservations', function (Blueprint $table) {
@@ -998,5 +1149,37 @@ class OwnerOrderDetailsTest extends TestCase
             'expiry_date' => $expiryDate,
             'received_at' => now(),
         ], 'batch_id');
+    }
+
+    private function fulfillmentFixture(?string $expiryDate = null): array
+    {
+        $fixture = $this->receivingFixture();
+        $outletId = $this->createOutlet('Fulfillment Outlet');
+        $batchId = $this->createReceivedBatch(
+            $fixture,
+            $outletId,
+            5,
+            $expiryDate ?? today()->addDays(30)->toDateString(),
+        );
+        DB::table('customer_orders')
+            ->where('order_id', $fixture['order_id'])
+            ->update([
+                'status' => 'CONFIRMED',
+                'fulfilling_outlet_id' => $outletId,
+            ]);
+        $reservationId = DB::table('stock_reservations')->insertGetId([
+            'order_line_id' => $fixture['order_line_id'],
+            'batch_id' => $batchId,
+            'quantity_reserved' => 5,
+            'status' => 'ACTIVE',
+            'reserved_at' => now(),
+            'closed_at' => null,
+        ], 'reservation_id');
+
+        return $fixture + [
+            'outlet_id' => $outletId,
+            'batch_id' => $batchId,
+            'reservation_id' => $reservationId,
+        ];
     }
 }

@@ -238,6 +238,7 @@ class OwnerSessionController extends Controller
             'formatted_order_total' => $this->formatMinorUnits($totalMinorUnits),
             'can_record_purchases' => in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
             'can_confirm_order' => in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
+            'can_fulfill_order' => $order->status === 'CONFIRMED',
         ]);
     }
 
@@ -368,6 +369,208 @@ class OwnerSessionController extends Controller
         return redirect()
             ->route('owner.orders.show', ['order_reference' => $order_reference])
             ->with('status', 'Order confirmed and stock reserved.');
+    }
+
+    public function fulfillOrder(Request $request, string $order_reference): RedirectResponse
+    {
+        $owner = $request->user();
+
+        abort_unless($owner->role === 'BUSINESS_OWNER' && $owner->is_active, 403);
+
+        DB::transaction(function () use ($order_reference, $owner): void {
+            $order = DB::table('customer_orders')
+                ->where('order_reference', $order_reference)
+                ->lockForUpdate()
+                ->first([
+                    'order_id',
+                    'status',
+                    'fulfilling_outlet_id',
+                ]);
+
+            abort_if($order === null, 404);
+
+            if ($order->status !== 'CONFIRMED') {
+                throw ValidationException::withMessages([
+                    'fulfillment' => 'Only confirmed orders can be marked as fulfilled.',
+                ]);
+            }
+
+            if ($order->fulfilling_outlet_id === null) {
+                throw ValidationException::withMessages([
+                    'fulfillment' => 'The confirmed order has no fulfilling outlet assigned.',
+                ]);
+            }
+
+            $lines = DB::table('customer_order_lines')
+                ->where('order_id', $order->order_id)
+                ->orderBy('order_line_id')
+                ->lockForUpdate()
+                ->get([
+                    'order_line_id',
+                    'variant_id',
+                    'quantity_ordered',
+                ]);
+
+            if ($lines->isEmpty()) {
+                throw ValidationException::withMessages([
+                    'fulfillment' => 'The confirmed order has no lines to fulfill.',
+                ]);
+            }
+
+            $lineIds = $lines->pluck('order_line_id');
+            $lineIdsById = $lines->keyBy('order_line_id');
+            $candidateReservations = DB::table('stock_reservations')
+                ->whereIn('order_line_id', $lineIds)
+                ->where('status', 'ACTIVE')
+                ->orderBy('reservation_id')
+                ->get([
+                    'reservation_id',
+                    'order_line_id',
+                    'batch_id',
+                    'quantity_reserved',
+                ]);
+
+            if ($candidateReservations->isEmpty()) {
+                throw ValidationException::withMessages([
+                    'fulfillment' => 'Active reservations no longer cover every order line. No stock was deducted.',
+                ]);
+            }
+
+            $batchIds = $candidateReservations->pluck('batch_id')->unique()->sort()->values();
+            $batches = DB::table('stock_batches as b')
+                ->join('purchase_lines as pl', 'pl.purchase_line_id', '=', 'b.purchase_line_id')
+                ->join('supplier_offers as so', 'so.offer_id', '=', 'pl.offer_id')
+                ->join('purchases as pu', 'pu.purchase_id', '=', 'pl.purchase_id')
+                ->whereIn('b.batch_id', $batchIds)
+                ->orderBy('b.batch_id')
+                ->lockForUpdate()
+                ->get([
+                    'b.batch_id',
+                    'b.quantity_remaining',
+                    'b.expiry_date',
+                    'so.variant_id',
+                    'pu.receiving_outlet_id as outlet_id',
+                ])
+                ->keyBy('batch_id');
+
+            if ($batches->count() !== $batchIds->count()) {
+                throw ValidationException::withMessages([
+                    'fulfillment' => 'A reserved stock batch is missing or inconsistent. No stock was deducted.',
+                ]);
+            }
+
+            $activeReservations = DB::table('stock_reservations')
+                ->whereIn('batch_id', $batchIds)
+                ->where('status', 'ACTIVE')
+                ->orderBy('reservation_id')
+                ->lockForUpdate()
+                ->get([
+                    'reservation_id',
+                    'order_line_id',
+                    'batch_id',
+                    'quantity_reserved',
+                ]);
+            $orderReservations = $activeReservations
+                ->whereIn('order_line_id', $lineIds)
+                ->values();
+            $reservedByLine = $orderReservations
+                ->groupBy('order_line_id')
+                ->map(fn ($reservations) => (int) $reservations->sum('quantity_reserved'));
+
+            foreach ($lines as $line) {
+                if ((int) $reservedByLine->get($line->order_line_id, 0) !== (int) $line->quantity_ordered) {
+                    throw ValidationException::withMessages([
+                        'fulfillment' => 'Active reservations do not exactly cover every order line. No stock was deducted.',
+                    ]);
+                }
+            }
+
+            $reservedByBatch = $activeReservations
+                ->groupBy('batch_id')
+                ->map(fn ($reservations) => (int) $reservations->sum('quantity_reserved'));
+
+            foreach ($reservedByBatch as $batchId => $reservedQuantity) {
+                $batch = $batches->get($batchId);
+
+                if ($batch === null || (int) $batch->quantity_remaining < $reservedQuantity) {
+                    throw ValidationException::withMessages([
+                        'fulfillment' => 'A reserved batch has insufficient remaining stock. No stock was deducted.',
+                    ]);
+                }
+            }
+
+            $today = today()->toDateString();
+
+            foreach ($orderReservations as $reservation) {
+                $line = $lineIdsById->get($reservation->order_line_id);
+                $batch = $batches->get($reservation->batch_id);
+
+                if (
+                    $line === null
+                    || $batch === null
+                    || (int) $batch->variant_id !== (int) $line->variant_id
+                    || (int) $batch->outlet_id !== (int) $order->fulfilling_outlet_id
+                    || (string) $batch->expiry_date < $today
+                ) {
+                    throw ValidationException::withMessages([
+                        'fulfillment' => 'A reserved batch is expired or does not match the order and fulfilling outlet. No stock was deducted.',
+                    ]);
+                }
+            }
+
+            $existingMovement = DB::table('stock_movements')
+                ->whereIn('reservation_id', $orderReservations->pluck('reservation_id'))
+                ->where('movement_type', 'WEBSITE_FULFILLMENT')
+                ->exists();
+
+            if ($existingMovement) {
+                throw ValidationException::withMessages([
+                    'fulfillment' => 'A fulfillment movement already exists for an active reservation. No stock was deducted.',
+                ]);
+            }
+
+            $closedAt = now();
+
+            foreach ($orderReservations as $reservation) {
+                $quantity = (int) $reservation->quantity_reserved;
+                $batchUpdated = DB::table('stock_batches')
+                    ->where('batch_id', $reservation->batch_id)
+                    ->where('quantity_remaining', '>=', $quantity)
+                    ->decrement('quantity_remaining', $quantity);
+
+                if ($batchUpdated !== 1) {
+                    throw ValidationException::withMessages([
+                        'fulfillment' => 'A reserved batch no longer has sufficient stock. No stock was deducted.',
+                    ]);
+                }
+
+                DB::table('stock_movements')->insert([
+                    'batch_id' => $reservation->batch_id,
+                    'movement_type' => 'WEBSITE_FULFILLMENT',
+                    'quantity_change' => -$quantity,
+                    'occurred_at' => $closedAt,
+                    'performed_by' => $owner->getAuthIdentifier(),
+                    'sale_line_id' => null,
+                    'reason' => 'Website order '.$order_reference.' fulfilled',
+                    'reservation_id' => $reservation->reservation_id,
+                ]);
+
+                DB::table('stock_reservations')
+                    ->where('reservation_id', $reservation->reservation_id)
+                    ->update([
+                        'status' => 'FULFILLED',
+                        'closed_at' => $closedAt,
+                    ]);
+            }
+
+            DB::table('customer_orders')
+                ->where('order_id', $order->order_id)
+                ->update(['status' => 'FULFILLED']);
+        }, 3);
+
+        return redirect()
+            ->route('owner.orders.show', ['order_reference' => $order_reference])
+            ->with('status', 'Order marked as fulfilled.');
     }
 
     public function receivePurchaseStock(Request $request, string $order_reference, int $purchase_line_id): RedirectResponse
