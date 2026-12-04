@@ -11,6 +11,9 @@ Route::get('/', function () {
 Route::get('/catalog', [CatalogController::class, 'index'])
     ->name('catalog.index');
 
+Route::post('/catalog/orders', [CatalogController::class, 'store'])
+    ->name('catalog.orders.store');
+
 Route::get('/owner/login', [OwnerSessionController::class, 'create'])
     ->name('login');
 
