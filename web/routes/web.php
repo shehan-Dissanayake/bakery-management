@@ -4,6 +4,8 @@ use App\Http\Controllers\CatalogController;
 use App\Http\Controllers\OwnerInventoryController;
 use App\Http\Controllers\OwnerPosSaleImportController;
 use App\Http\Controllers\OwnerSessionController;
+use App\Http\Controllers\SupplierOfferController;
+use App\Http\Controllers\SupplierSessionController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', function () {
@@ -22,6 +24,13 @@ Route::get('/owner/login', [OwnerSessionController::class, 'create'])
 Route::post('/owner/login', [OwnerSessionController::class, 'store'])
     ->middleware('throttle:5,1')
     ->name('owner.login.store');
+
+Route::get('/supplier/login', [SupplierSessionController::class, 'create'])
+    ->name('supplier.login');
+
+Route::post('/supplier/login', [SupplierSessionController::class, 'store'])
+    ->middleware('throttle:5,1')
+    ->name('supplier.login.store');
 
 Route::middleware('auth')->group(function () {
     Route::get('/owner/orders', [OwnerSessionController::class, 'orders'])
@@ -50,6 +59,15 @@ Route::middleware('auth')->group(function () {
 
     Route::post('/owner/logout', [OwnerSessionController::class, 'destroy'])
         ->name('owner.logout');
+
+    Route::get('/supplier/offers', [SupplierOfferController::class, 'index'])
+        ->name('supplier.offers');
+
+    Route::post('/supplier/offers', [SupplierOfferController::class, 'store'])
+        ->name('supplier.offers.store');
+
+    Route::post('/supplier/logout', [SupplierSessionController::class, 'destroy'])
+        ->name('supplier.logout');
 });
 
 if (app()->environment('local', 'testing')) {
