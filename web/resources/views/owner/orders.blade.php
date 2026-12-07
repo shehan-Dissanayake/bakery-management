@@ -11,6 +11,8 @@
 
         <p><a href="{{ route('owner.catalog') }}">Catalog management</a></p>
         <p><a href="{{ route('owner.inventory') }}">Outlet inventory</a></p>
+        <p><a href="{{ route('owner.dining-tables') }}">Dining table management</a></p>
+        <p><a href="{{ route('dine-in.bookings') }}">Dine-in bookings</a></p>
 
         <form method="POST" action="{{ route('owner.logout') }}">
             @csrf

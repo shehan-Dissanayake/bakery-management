@@ -3,6 +3,7 @@
 namespace Tests\MySql;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use PDOException;
 use RuntimeException;
@@ -186,6 +187,67 @@ class InventoryConcurrencyTest extends TestCase
         $this->assertSame($results['pos']['status'] === 'success' ? 1 : 0, $posSales);
     }
 
+    public function test_two_staff_requests_cannot_seat_different_parties_at_one_table(): void
+    {
+        $fixture = $this->catalogFixture();
+        $firstStaffId = $this->outletStaffFixture($fixture['outlet_id'], $fixture['token'].'-FIRST');
+        $secondStaffId = $this->outletStaffFixture($fixture['outlet_id'], $fixture['token'].'-SECOND');
+        $tableId = DB::table('dining_tables')->insertGetId([
+            'outlet_id' => $fixture['outlet_id'],
+            'table_label' => 'Race-'.$fixture['token'],
+            'seating_capacity' => 4,
+            'is_active' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ], 'dining_table_id');
+        $firstBookingId = $this->waitingBookingFixture($fixture, 'First Concurrency Party');
+        $secondBookingId = $this->waitingBookingFixture($fixture, 'Second Concurrency Party');
+        $requests = [
+            'first' => [
+                'action' => 'seat-waiting',
+                'user_id' => $firstStaffId,
+                'booking_id' => $firstBookingId,
+                'input' => [
+                    'outlet_id' => $fixture['outlet_id'],
+                    'dining_table_id' => $tableId,
+                ],
+            ],
+            'second' => [
+                'action' => 'seat-waiting',
+                'user_id' => $secondStaffId,
+                'booking_id' => $secondBookingId,
+                'input' => [
+                    'outlet_id' => $fixture['outlet_id'],
+                    'dining_table_id' => $tableId,
+                ],
+            ],
+        ];
+
+        $results = $this->runCompetingRequests('dining_tables', 'dining_table_id', $tableId, $requests);
+        $this->assertOneSuccessAndOneValidationFailure($results, 'dining_table_id');
+
+        $bookings = DB::table('dine_in_bookings')
+            ->whereIn('booking_id', [$firstBookingId, $secondBookingId])
+            ->orderBy('booking_id')
+            ->get(['booking_id', 'status', 'dining_table_id', 'seated_by', 'seated_at']);
+        $seated = $bookings->where('status', 'SEATED');
+        $waiting = $bookings->where('status', 'WAITING');
+
+        $this->assertCount(1, $seated);
+        $this->assertCount(1, $waiting);
+        $this->assertSame($tableId, (int) $seated->first()->dining_table_id);
+        $this->assertNotNull($seated->first()->seated_by);
+        $this->assertNotNull($seated->first()->seated_at);
+        $this->assertNull($waiting->first()->dining_table_id);
+        $this->assertSame(
+            1,
+            DB::table('dine_in_bookings')
+                ->where('dining_table_id', $tableId)
+                ->where('status', 'SEATED')
+                ->count(),
+        );
+    }
+
     private function assertSafeInnoDbTestDatabase(): void
     {
         $connection = DB::connection();
@@ -199,9 +261,13 @@ class InventoryConcurrencyTest extends TestCase
         $this->assertNotContains(strtolower($database), $protectedDatabases);
         $this->assertNotSame(strtolower($this->defaultApplicationDatabase), strtolower($database));
 
+        $this->ensureDiningBookingSchema();
+
         $requiredTables = [
             'customer_orders',
             'customer_order_lines',
+            'dine_in_bookings',
+            'dining_tables',
             'outlets',
             'pos_item_mappings',
             'pos_sale_imports',
@@ -228,6 +294,21 @@ class InventoryConcurrencyTest extends TestCase
 
         foreach ($requiredTables as $tableName) {
             $this->assertSame('InnoDB', $tables->get($tableName)->ENGINE, "Expected {$tableName} to use InnoDB.");
+        }
+    }
+
+    private function ensureDiningBookingSchema(): void
+    {
+        $hasTables = Schema::hasTable('dining_tables');
+        $hasBookings = Schema::hasTable('dine_in_bookings');
+
+        if ($hasTables !== $hasBookings) {
+            throw new RuntimeException('The isolated database has only part of the dine-in schema.');
+        }
+
+        if (! $hasTables) {
+            $migration = require base_path('database/migrations/2026_12_07_000000_create_dining_tables_and_bookings.php');
+            $migration->up();
         }
     }
 
@@ -303,6 +384,7 @@ class InventoryConcurrencyTest extends TestCase
                 'stock_batches' => ['outlets', 'stock_batches'],
                 'purchase_lines' => ['purchase_lines'],
                 'customer_orders' => ['customer_orders'],
+                'dining_tables' => ['dining_tables'],
                 default => throw new RuntimeException('Unsupported contention lock table.'),
             };
 
@@ -321,8 +403,9 @@ class InventoryConcurrencyTest extends TestCase
                         'MYSQL_INVENTORY_BARRIER_DIRECTORY' => $directory,
                         'MYSQL_INVENTORY_WORKER_NAME' => $name,
                         'MYSQL_INVENTORY_WORKER_ACTION' => $worker['action'],
-                        'MYSQL_INVENTORY_WORKER_OWNER_ID' => (string) $worker['owner_id'],
+                        'MYSQL_INVENTORY_WORKER_USER_ID' => (string) ($worker['user_id'] ?? $worker['owner_id']),
                         'MYSQL_INVENTORY_WORKER_REFERENCE' => $worker['reference'] ?? '',
+                        'MYSQL_INVENTORY_WORKER_BOOKING_ID' => (string) ($worker['booking_id'] ?? ''),
                         'MYSQL_INVENTORY_WORKER_PURCHASE_LINE_ID' => (string) ($worker['purchase_line_id'] ?? ''),
                         'MYSQL_INVENTORY_WORKER_INPUT' => json_encode($worker['input'], JSON_THROW_ON_ERROR),
                         'MYSQL_INVENTORY_CONTENTION_TABLES' => json_encode($contentionTables, JSON_THROW_ON_ERROR),
@@ -816,6 +899,38 @@ class InventoryConcurrencyTest extends TestCase
             'token' => $token,
             'variant_id' => $variantId,
         ];
+    }
+
+    private function outletStaffFixture(int $outletId, string $suffix): int
+    {
+        return DB::table('users')->insertGetId([
+            'email' => 'mysql-staff-'.strtolower($suffix).'@example.invalid',
+            'password_hash' => password_hash(Str::random(32), PASSWORD_DEFAULT),
+            'role' => 'OUTLET_STAFF',
+            'supplier_id' => null,
+            'outlet_id' => $outletId,
+            'is_active' => true,
+        ], 'user_id');
+    }
+
+    private function waitingBookingFixture(array $catalog, string $partyName): int
+    {
+        return DB::table('dine_in_bookings')->insertGetId([
+            'outlet_id' => $catalog['outlet_id'],
+            'dining_table_id' => null,
+            'party_name' => $partyName,
+            'party_size' => 3,
+            'status' => 'WAITING',
+            'created_by' => $catalog['owner_id'],
+            'seated_by' => null,
+            'completed_by' => null,
+            'cancelled_by' => null,
+            'seated_at' => null,
+            'completed_at' => null,
+            'cancelled_at' => null,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ], 'booking_id');
     }
 
     private function orderFixture(array $catalog, int $quantity, string $status, ?int $outletId = null): array

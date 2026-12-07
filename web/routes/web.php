@@ -2,7 +2,10 @@
 
 use App\Http\Controllers\CatalogController;
 use App\Http\Controllers\CustomerCartController;
+use App\Http\Controllers\DineInBookingController;
+use App\Http\Controllers\OutletStaffSessionController;
 use App\Http\Controllers\OwnerCatalogController;
+use App\Http\Controllers\OwnerDiningTableController;
 use App\Http\Controllers\OwnerInventoryController;
 use App\Http\Controllers\OwnerPosSaleImportController;
 use App\Http\Controllers\OwnerSessionController;
@@ -46,6 +49,13 @@ Route::post('/supplier/login', [SupplierSessionController::class, 'store'])
     ->middleware('throttle:5,1')
     ->name('supplier.login.store');
 
+Route::get('/staff/login', [OutletStaffSessionController::class, 'create'])
+    ->name('staff.login');
+
+Route::post('/staff/login', [OutletStaffSessionController::class, 'store'])
+    ->middleware('throttle:5,1')
+    ->name('staff.login.store');
+
 Route::middleware('auth')->group(function () {
     Route::get('/owner/orders', [OwnerSessionController::class, 'orders'])
         ->name('owner.orders');
@@ -73,6 +83,30 @@ Route::middleware('auth')->group(function () {
 
     Route::post('/owner/catalog/variants/{variant_id}/price', [OwnerCatalogController::class, 'storePrice'])
         ->name('owner.catalog.variants.price.store');
+
+    Route::get('/owner/dining-tables', [OwnerDiningTableController::class, 'index'])
+        ->name('owner.dining-tables');
+
+    Route::post('/owner/dining-tables', [OwnerDiningTableController::class, 'store'])
+        ->name('owner.dining-tables.store');
+
+    Route::post('/owner/dining-tables/{dining_table_id}/active', [OwnerDiningTableController::class, 'updateStatus'])
+        ->name('owner.dining-tables.active');
+
+    Route::get('/dine-in/bookings', [DineInBookingController::class, 'index'])
+        ->name('dine-in.bookings');
+
+    Route::post('/dine-in/bookings', [DineInBookingController::class, 'store'])
+        ->name('dine-in.bookings.store');
+
+    Route::post('/dine-in/bookings/{booking_id}/seat', [DineInBookingController::class, 'seatWaiting'])
+        ->name('dine-in.bookings.seat');
+
+    Route::post('/dine-in/bookings/{booking_id}/cancel', [DineInBookingController::class, 'cancelWaiting'])
+        ->name('dine-in.bookings.cancel');
+
+    Route::post('/dine-in/bookings/{booking_id}/complete', [DineInBookingController::class, 'completeVisit'])
+        ->name('dine-in.bookings.complete');
 
     Route::get('/owner/orders/{order_reference}', [OwnerSessionController::class, 'orderDetails'])
         ->name('owner.orders.show');
@@ -103,6 +137,9 @@ Route::middleware('auth')->group(function () {
 
     Route::post('/supplier/logout', [SupplierSessionController::class, 'destroy'])
         ->name('supplier.logout');
+
+    Route::post('/staff/logout', [OutletStaffSessionController::class, 'destroy'])
+        ->name('staff.logout');
 });
 
 if (app()->environment('local', 'testing')) {
