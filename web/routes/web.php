@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\CatalogController;
+use App\Http\Controllers\OwnerInventoryController;
 use App\Http\Controllers\OwnerPosSaleImportController;
 use App\Http\Controllers\OwnerSessionController;
 use Illuminate\Support\Facades\Route;
@@ -25,6 +26,9 @@ Route::post('/owner/login', [OwnerSessionController::class, 'store'])
 Route::middleware('auth')->group(function () {
     Route::get('/owner/orders', [OwnerSessionController::class, 'orders'])
         ->name('owner.orders');
+
+    Route::get('/owner/inventory', [OwnerInventoryController::class, 'index'])
+        ->name('owner.inventory');
 
     Route::get('/owner/orders/{order_reference}', [OwnerSessionController::class, 'orderDetails'])
         ->name('owner.orders.show');
