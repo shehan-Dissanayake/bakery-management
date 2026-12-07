@@ -58,6 +58,235 @@ class OwnerSessionController extends Controller
         return view('owner.orders', ['orders' => $orders]);
     }
 
+    public function replenishment(Request $request): View
+    {
+        $owner = $request->user();
+
+        abort_unless($owner->role === 'BUSINESS_OWNER' && $owner->is_active, 403);
+
+        $outlets = DB::table('outlets')
+            ->where('is_active', true)
+            ->orderBy('outlet_name')
+            ->orderBy('outlet_id')
+            ->get(['outlet_id', 'outlet_name']);
+        $variants = DB::table('product_variants as v')
+            ->join('products as p', 'p.product_id', '=', 'v.product_id')
+            ->where('p.is_active', true)
+            ->orderBy('p.name')
+            ->orderBy('v.weight_grams')
+            ->orderBy('v.variant_id')
+            ->get([
+                'v.variant_id',
+                'v.weight_grams',
+                'v.sku',
+                'p.name as product_name',
+            ]);
+        $offersByVariant = collect();
+
+        if ($variants->isNotEmpty()) {
+            $offersByVariant = DB::table('supplier_offers as o')
+                ->join('suppliers as s', 's.supplier_id', '=', 'o.supplier_id')
+                ->whereIn('o.variant_id', $variants->pluck('variant_id'))
+                ->where('o.is_active', true)
+                ->where('s.is_active', true)
+                ->orderBy('o.unit_cost')
+                ->orderBy('s.name')
+                ->orderBy('o.offer_id')
+                ->get([
+                    'o.offer_id',
+                    'o.variant_id',
+                    'o.unit_cost',
+                    's.name as supplier_name',
+                ])
+                ->groupBy('variant_id');
+        }
+
+        $variants->each(function ($variant) use ($offersByVariant): void {
+            $offers = $offersByVariant->get($variant->variant_id, collect());
+            $lowestCost = $offers->isEmpty()
+                ? null
+                : $this->toMinorUnits((string) $offers->first()->unit_cost);
+
+            $variant->lowest_offers = $lowestCost === null
+                ? collect()
+                : $offers
+                    ->filter(fn ($offer) => $this->toMinorUnits((string) $offer->unit_cost) === $lowestCost)
+                    ->map(function ($offer) use ($lowestCost) {
+                        $offer->formatted_unit_cost = $this->formatMinorUnits((string) $lowestCost);
+                        $offer->displayed_unit_cost = $this->minorUnitsToDecimal((string) $lowestCost);
+
+                        return $offer;
+                    })
+                    ->values();
+        });
+
+        $replenishments = DB::table('purchase_lines as pl')
+            ->join('purchases as pu', 'pu.purchase_id', '=', 'pl.purchase_id')
+            ->join('supplier_offers as so', 'so.offer_id', '=', 'pl.offer_id')
+            ->join('suppliers as s', 's.supplier_id', '=', 'pu.supplier_id')
+            ->join('product_variants as v', 'v.variant_id', '=', 'so.variant_id')
+            ->join('products as p', 'p.product_id', '=', 'v.product_id')
+            ->leftJoin('outlets as o', 'o.outlet_id', '=', 'pu.receiving_outlet_id')
+            ->leftJoin('stock_batches as b', 'b.purchase_line_id', '=', 'pl.purchase_line_id')
+            ->whereNull('pl.order_line_id')
+            ->orderByDesc('pu.purchased_at')
+            ->orderByDesc('pl.purchase_line_id')
+            ->get([
+                'pl.purchase_line_id',
+                'pl.quantity_ordered',
+                'pl.agreed_unit_cost',
+                'pu.purchased_at',
+                'pu.receiving_outlet_id',
+                'o.outlet_name',
+                'o.is_active as outlet_is_active',
+                's.name as supplier_name',
+                'p.name as product_name',
+                'v.weight_grams',
+                'b.batch_id',
+                'b.quantity_received',
+                'b.expiry_date',
+            ]);
+        $replenishments->each(function ($purchaseLine): void {
+            $purchaseLine->formatted_unit_cost = $this->formatMinorUnits(
+                (string) $this->toMinorUnits((string) $purchaseLine->agreed_unit_cost),
+            );
+        });
+
+        return view('owner.replenishment', [
+            'outlets' => $outlets,
+            'variants' => $variants,
+            'replenishments' => $replenishments,
+        ]);
+    }
+
+    public function recordReplenishment(Request $request): RedirectResponse
+    {
+        $owner = $request->user();
+
+        abort_unless($owner->role === 'BUSINESS_OWNER' && $owner->is_active, 403);
+
+        $data = $request->validate([
+            'outlet_id' => ['required', 'integer', 'min:1'],
+            'variant_id' => ['required', 'integer', 'min:1'],
+            'offer_id' => ['required', 'integer', 'min:1'],
+            'displayed_unit_cost' => ['required', 'regex:/\A[0-9]+\.[0-9]{2}\z/'],
+            'quantity' => ['required', 'integer', 'min:1', 'max:4294967295'],
+        ]);
+
+        DB::transaction(function () use ($data, $owner): void {
+            $outlet = DB::table('outlets')
+                ->where('outlet_id', $data['outlet_id'])
+                ->where('is_active', true)
+                ->lockForUpdate()
+                ->first(['outlet_id']);
+
+            if ($outlet === null) {
+                throw ValidationException::withMessages([
+                    'outlet_id' => 'Select an active outlet.',
+                ]);
+            }
+
+            $variant = DB::table('product_variants as v')
+                ->join('products as p', 'p.product_id', '=', 'v.product_id')
+                ->where('v.variant_id', $data['variant_id'])
+                ->where('p.is_active', true)
+                ->lockForUpdate()
+                ->first(['v.variant_id']);
+
+            if ($variant === null) {
+                throw ValidationException::withMessages([
+                    'variant_id' => 'Select an active product variant.',
+                ]);
+            }
+
+            $eligibleOffers = DB::table('supplier_offers as o')
+                ->join('suppliers as s', 's.supplier_id', '=', 'o.supplier_id')
+                ->where('o.variant_id', $variant->variant_id)
+                ->where('o.is_active', true)
+                ->where('s.is_active', true)
+                ->orderBy('o.unit_cost')
+                ->orderBy('s.name')
+                ->orderBy('o.offer_id')
+                ->lockForUpdate()
+                ->get([
+                    'o.offer_id',
+                    'o.supplier_id',
+                    'o.unit_cost',
+                ]);
+            $lowestOffer = $eligibleOffers->first();
+            $selectedOffer = $eligibleOffers->first(
+                fn ($offer) => (int) $offer->offer_id === (int) $data['offer_id'],
+            );
+
+            if (
+                $lowestOffer === null
+                || $selectedOffer === null
+                || $this->toMinorUnits((string) $selectedOffer->unit_cost)
+                    !== $this->toMinorUnits((string) $lowestOffer->unit_cost)
+                || $this->toMinorUnits((string) $selectedOffer->unit_cost)
+                    !== $this->toMinorUnits($data['displayed_unit_cost'])
+            ) {
+                throw ValidationException::withMessages([
+                    'offer_id' => 'Supplier offers have changed or the selected offer is not the current lowest. Review the current lowest offers before recording a replenishment.',
+                ]);
+            }
+
+            $purchaseId = DB::table('purchases')->insertGetId([
+                'supplier_id' => $selectedOffer->supplier_id,
+                'receiving_outlet_id' => $outlet->outlet_id,
+                'recorded_by' => $owner->getAuthIdentifier(),
+                'purchased_at' => now(),
+            ], 'purchase_id');
+            DB::table('purchase_lines')->insert([
+                'purchase_id' => $purchaseId,
+                'offer_id' => $selectedOffer->offer_id,
+                'quantity_ordered' => (int) $data['quantity'],
+                'agreed_unit_cost' => $selectedOffer->unit_cost,
+                'order_line_id' => null,
+            ]);
+        }, 3);
+
+        return redirect()
+            ->route('owner.replenishment')
+            ->with('status', 'Outlet replenishment purchase recorded.');
+    }
+
+    public function receiveReplenishmentStock(Request $request, int $purchase_line_id): RedirectResponse
+    {
+        $owner = $request->user();
+
+        abort_unless($owner->role === 'BUSINESS_OWNER' && $owner->is_active, 403);
+
+        $data = $request->validate([
+            'expiry_date' => ['required', 'date_format:Y-m-d'],
+        ]);
+
+        DB::transaction(function () use ($data, $owner, $purchase_line_id): void {
+            $purchaseLine = DB::table('purchase_lines')
+                ->where('purchase_line_id', $purchase_line_id)
+                ->whereNull('order_line_id')
+                ->lockForUpdate()
+                ->first([
+                    'purchase_line_id',
+                    'purchase_id',
+                    'quantity_ordered',
+                ]);
+
+            abort_if($purchaseLine === null, 404);
+
+            $this->receivePurchaseLineStock(
+                $purchaseLine,
+                null,
+                $data['expiry_date'],
+                (int) $owner->getAuthIdentifier(),
+            );
+        }, 3);
+
+        return redirect()
+            ->route('owner.replenishment')
+            ->with('status', 'Replenishment stock received.');
+    }
+
     public function orderDetails(Request $request, string $order_reference): View
     {
         $user = $request->user();
@@ -765,74 +994,97 @@ class OwnerSessionController extends Controller
 
             abort_if($purchaseLine === null, 404);
 
-            $purchase = DB::table('purchases')
-                ->where('purchase_id', $purchaseLine->purchase_id)
-                ->lockForUpdate()
-                ->first(['purchase_id', 'receiving_outlet_id']);
-
-            abort_if($purchase === null, 404);
-
-            $outlet = DB::table('outlets')
-                ->where('outlet_id', $data['outlet_id'])
-                ->where('is_active', true)
-                ->lockForUpdate()
-                ->first(['outlet_id']);
-
-            if ($outlet === null) {
-                throw ValidationException::withMessages([
-                    'outlet_id' => 'Select an active receiving outlet.',
-                ]);
-            }
-
-            if (
-                $purchase->receiving_outlet_id !== null
-                && (int) $purchase->receiving_outlet_id !== (int) $outlet->outlet_id
-            ) {
-                throw ValidationException::withMessages([
-                    'outlet_id' => 'This purchase is assigned to a different receiving outlet.',
-                ]);
-            }
-
-            $existingBatch = DB::table('stock_batches')
-                ->where('purchase_line_id', $purchaseLine->purchase_line_id)
-                ->lockForUpdate()
-                ->first(['batch_id']);
-
-            if ($existingBatch !== null) {
-                throw ValidationException::withMessages([
-                    'receipt' => 'Stock has already been received for this purchase line.',
-                ]);
-            }
-
-            if ($purchase->receiving_outlet_id === null) {
-                DB::table('purchases')
-                    ->where('purchase_id', $purchase->purchase_id)
-                    ->update(['receiving_outlet_id' => $outlet->outlet_id]);
-            }
-
-            $quantity = (int) $purchaseLine->quantity_ordered;
-            $batchId = DB::table('stock_batches')->insertGetId([
-                'purchase_line_id' => $purchaseLine->purchase_line_id,
-                'quantity_received' => $quantity,
-                'quantity_remaining' => $quantity,
-                'expiry_date' => $data['expiry_date'],
-                'received_at' => now(),
-            ], 'batch_id');
-
-            DB::table('stock_movements')->insert([
-                'batch_id' => $batchId,
-                'movement_type' => 'RECEIPT',
-                'quantity_change' => $quantity,
-                'occurred_at' => now(),
-                'performed_by' => $owner->getAuthIdentifier(),
-                'sale_line_id' => null,
-                'reservation_id' => null,
-            ]);
+            $this->receivePurchaseLineStock(
+                $purchaseLine,
+                (int) $data['outlet_id'],
+                $data['expiry_date'],
+                (int) $owner->getAuthIdentifier(),
+            );
         });
 
         return redirect()
             ->route('owner.orders.show', ['order_reference' => $order_reference])
             ->with('status', 'Supplier stock received.');
+    }
+
+    private function receivePurchaseLineStock(
+        object $purchaseLine,
+        ?int $requestedOutletId,
+        string $expiryDate,
+        int $ownerId,
+    ): void {
+        $purchase = DB::table('purchases')
+            ->where('purchase_id', $purchaseLine->purchase_id)
+            ->lockForUpdate()
+            ->first(['purchase_id', 'receiving_outlet_id']);
+
+        abort_if($purchase === null, 404);
+
+        $outletId = $requestedOutletId
+            ?? ($purchase->receiving_outlet_id === null ? null : (int) $purchase->receiving_outlet_id);
+
+        if ($outletId === null) {
+            throw ValidationException::withMessages([
+                'outlet_id' => 'This purchase must be assigned to an outlet before receiving stock.',
+            ]);
+        }
+
+        $outlet = DB::table('outlets')
+            ->where('outlet_id', $outletId)
+            ->where('is_active', true)
+            ->lockForUpdate()
+            ->first(['outlet_id']);
+
+        if ($outlet === null) {
+            throw ValidationException::withMessages([
+                'outlet_id' => 'Select an active receiving outlet.',
+            ]);
+        }
+
+        if (
+            $purchase->receiving_outlet_id !== null
+            && (int) $purchase->receiving_outlet_id !== (int) $outlet->outlet_id
+        ) {
+            throw ValidationException::withMessages([
+                'outlet_id' => 'This purchase is assigned to a different receiving outlet.',
+            ]);
+        }
+
+        $existingBatch = DB::table('stock_batches')
+            ->where('purchase_line_id', $purchaseLine->purchase_line_id)
+            ->lockForUpdate()
+            ->first(['batch_id']);
+
+        if ($existingBatch !== null) {
+            throw ValidationException::withMessages([
+                'receipt' => 'Stock has already been received for this purchase line.',
+            ]);
+        }
+
+        if ($purchase->receiving_outlet_id === null) {
+            DB::table('purchases')
+                ->where('purchase_id', $purchase->purchase_id)
+                ->update(['receiving_outlet_id' => $outlet->outlet_id]);
+        }
+
+        $quantity = (int) $purchaseLine->quantity_ordered;
+        $batchId = DB::table('stock_batches')->insertGetId([
+            'purchase_line_id' => $purchaseLine->purchase_line_id,
+            'quantity_received' => $quantity,
+            'quantity_remaining' => $quantity,
+            'expiry_date' => $expiryDate,
+            'received_at' => now(),
+        ], 'batch_id');
+
+        DB::table('stock_movements')->insert([
+            'batch_id' => $batchId,
+            'movement_type' => 'RECEIPT',
+            'quantity_change' => $quantity,
+            'occurred_at' => now(),
+            'performed_by' => $ownerId,
+            'sale_line_id' => null,
+            'reservation_id' => null,
+        ]);
     }
 
     public function recordPurchase(Request $request, string $order_reference, int $order_line_id): RedirectResponse

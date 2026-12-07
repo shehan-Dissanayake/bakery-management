@@ -27,6 +27,8 @@
             @endif
         </form>
 
+        <p><a href="{{ route('owner.replenishment') }}">Record outlet replenishment</a></p>
+
         @if ($inventoryByOutlet->isEmpty())
             <p>No inventory batches found.</p>
         @else

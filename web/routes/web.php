@@ -53,6 +53,15 @@ Route::middleware('auth')->group(function () {
     Route::get('/owner/inventory', [OwnerInventoryController::class, 'index'])
         ->name('owner.inventory');
 
+    Route::get('/owner/replenishment', [OwnerSessionController::class, 'replenishment'])
+        ->name('owner.replenishment');
+
+    Route::post('/owner/replenishment', [OwnerSessionController::class, 'recordReplenishment'])
+        ->name('owner.replenishment.store');
+
+    Route::post('/owner/replenishment/purchase-lines/{purchase_line_id}/receive', [OwnerSessionController::class, 'receiveReplenishmentStock'])
+        ->name('owner.replenishment.receive');
+
     Route::get('/owner/catalog', [OwnerCatalogController::class, 'index'])
         ->name('owner.catalog');
 
