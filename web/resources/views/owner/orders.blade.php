@@ -9,6 +9,8 @@
     <main>
         <h1>Customer orders</h1>
 
+        <p><a href="{{ route('owner.inventory') }}">Outlet inventory</a></p>
+
         <form method="POST" action="{{ route('owner.logout') }}">
             @csrf
             <button type="submit">Sign out</button>
