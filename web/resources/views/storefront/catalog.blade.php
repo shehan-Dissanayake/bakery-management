@@ -33,7 +33,7 @@
                         <p>
                             {{ $item->name }}
                             —
-                            {{ rtrim(rtrim((string) $item->weight_grams, '0'), '.') }} g
+                            {{ $item->formatted_weight }} g
                             —
                             Rs. {{ $item->unit_price }}
                         </p>

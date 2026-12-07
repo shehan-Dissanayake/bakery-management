@@ -110,7 +110,7 @@ class SupplierOfferController extends Controller
         $currentPrices = DB::table('retail_prices')
             ->select('variant_id')
             ->selectRaw('MAX(effective_from) AS effective_from')
-            ->where('effective_from', '<=', now())
+            ->where('effective_from', '<=', now()->format('Y-m-d H:i:s.u'))
             ->groupBy('variant_id');
 
         return DB::table('products as p')
