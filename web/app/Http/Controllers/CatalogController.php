@@ -20,6 +20,14 @@ class CatalogController extends Controller
             ->orderBy('v.weight_grams')
             ->orderBy('v.variant_id')
             ->paginate(24);
+        $items->getCollection()->transform(function ($item) {
+            $weight = (string) $item->weight_grams;
+            $item->formatted_weight = str_contains($weight, '.')
+                ? rtrim(rtrim($weight, '0'), '.')
+                : $weight;
+
+            return $item;
+        });
 
         return view('storefront.catalog', ['items' => $items]);
     }
@@ -107,7 +115,7 @@ class CatalogController extends Controller
         $currentPrices = DB::table('retail_prices')
             ->select('variant_id')
             ->selectRaw('MAX(effective_from) AS effective_from')
-            ->where('effective_from', '<=', now())
+            ->where('effective_from', '<=', now()->format('Y-m-d H:i:s.u'))
             ->groupBy('variant_id');
 
         return DB::table('products as p')

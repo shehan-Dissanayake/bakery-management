@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\CatalogController;
+use App\Http\Controllers\OwnerCatalogController;
 use App\Http\Controllers\OwnerInventoryController;
 use App\Http\Controllers\OwnerPosSaleImportController;
 use App\Http\Controllers\OwnerSessionController;
@@ -38,6 +39,18 @@ Route::middleware('auth')->group(function () {
 
     Route::get('/owner/inventory', [OwnerInventoryController::class, 'index'])
         ->name('owner.inventory');
+
+    Route::get('/owner/catalog', [OwnerCatalogController::class, 'index'])
+        ->name('owner.catalog');
+
+    Route::post('/owner/catalog/products', [OwnerCatalogController::class, 'storeProduct'])
+        ->name('owner.catalog.products.store');
+
+    Route::post('/owner/catalog/variants', [OwnerCatalogController::class, 'storeVariant'])
+        ->name('owner.catalog.variants.store');
+
+    Route::post('/owner/catalog/variants/{variant_id}/price', [OwnerCatalogController::class, 'storePrice'])
+        ->name('owner.catalog.variants.price.store');
 
     Route::get('/owner/orders/{order_reference}', [OwnerSessionController::class, 'orderDetails'])
         ->name('owner.orders.show');
