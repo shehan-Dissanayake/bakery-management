@@ -34,6 +34,8 @@
 
             <button type="submit">Sign in</button>
         </form>
+
+        <p><a href="{{ route('supplier.login') }}">Supplier sign-in</a></p>
     </main>
 </body>
 </html>
