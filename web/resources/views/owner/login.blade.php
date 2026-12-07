@@ -36,6 +36,7 @@
         </form>
 
         <p><a href="{{ route('supplier.login') }}">Supplier sign-in</a></p>
+        <p><a href="{{ route('staff.login') }}">Outlet staff sign-in</a></p>
     </main>
 </body>
 </html>

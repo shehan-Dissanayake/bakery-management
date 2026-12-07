@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\DineInBookingController;
 use App\Http\Controllers\OwnerPosSaleImportController;
 use App\Http\Controllers\OwnerSessionController;
 use App\Models\User;
@@ -37,9 +38,22 @@ try {
         throw new RuntimeException('Concurrency worker refused an unsafe database or runtime configuration.');
     }
 
-    $owner = User::query()->findOrFail((int) getenv('MYSQL_INVENTORY_WORKER_OWNER_ID'));
-    if ($owner->role !== 'BUSINESS_OWNER' || ! $owner->is_active) {
-        throw new RuntimeException('Concurrency worker requires an active business owner fixture.');
+    $actor = User::query()->findOrFail((int) getenv('MYSQL_INVENTORY_WORKER_USER_ID'));
+    if (
+        ! $actor->is_active
+        || ! in_array($actor->role, ['BUSINESS_OWNER', 'OUTLET_STAFF'], true)
+        || (
+            $actor->role === 'OUTLET_STAFF'
+            && (
+                $actor->outlet_id === null
+                || ! DB::table('outlets')
+                    ->where('outlet_id', $actor->outlet_id)
+                    ->where('is_active', true)
+                    ->exists()
+            )
+        )
+    ) {
+        throw new RuntimeException('Concurrency worker requires an active owner or assigned outlet staff fixture.');
     }
 
     $connectionId = (int) DB::selectOne('SELECT CONNECTION_ID() AS connection_id')->connection_id;
@@ -63,7 +77,7 @@ try {
 
     $input = json_decode((string) getenv('MYSQL_INVENTORY_WORKER_INPUT'), true, 512, JSON_THROW_ON_ERROR);
     $request = Request::create('/', 'POST', $input);
-    $request->setUserResolver(static fn () => $owner);
+    $request->setUserResolver(static fn () => $actor);
     $action = (string) getenv('MYSQL_INVENTORY_WORKER_ACTION');
     $connectionIdBeforeAction = (int) DB::selectOne('SELECT CONNECTION_ID() AS connection_id')->connection_id;
     file_put_contents(
@@ -172,6 +186,12 @@ try {
             break;
         case 'pos':
             $application->make(OwnerPosSaleImportController::class)->store($request);
+            break;
+        case 'seat-waiting':
+            $application->make(DineInBookingController::class)->seatWaiting(
+                $request,
+                (int) getenv('MYSQL_INVENTORY_WORKER_BOOKING_ID'),
+            );
             break;
         default:
             throw new RuntimeException('Unknown concurrency worker action.');
