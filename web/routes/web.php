@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\CatalogController;
+use App\Http\Controllers\CustomerCartController;
 use App\Http\Controllers\OwnerCatalogController;
 use App\Http\Controllers\OwnerInventoryController;
 use App\Http\Controllers\OwnerPosSaleImportController;
@@ -16,8 +17,20 @@ Route::get('/', function () {
 Route::get('/catalog', [CatalogController::class, 'index'])
     ->name('catalog.index');
 
-Route::post('/catalog/orders', [CatalogController::class, 'store'])
-    ->name('catalog.orders.store');
+Route::get('/catalog/cart', [CustomerCartController::class, 'show'])
+    ->name('catalog.cart');
+
+Route::post('/catalog/cart', [CustomerCartController::class, 'add'])
+    ->name('catalog.cart.add');
+
+Route::post('/catalog/cart/{variant_id}', [CustomerCartController::class, 'update'])
+    ->name('catalog.cart.update');
+
+Route::post('/catalog/cart/{variant_id}/remove', [CustomerCartController::class, 'remove'])
+    ->name('catalog.cart.remove');
+
+Route::post('/catalog/checkout', [CustomerCartController::class, 'checkout'])
+    ->name('catalog.checkout.store');
 
 Route::get('/owner/login', [OwnerSessionController::class, 'create'])
     ->name('login');

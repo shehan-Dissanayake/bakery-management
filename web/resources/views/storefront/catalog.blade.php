@@ -9,6 +9,12 @@
     <main>
         <h1>Bakery catalog</h1>
 
+        <p><a href="{{ route('catalog.cart') }}">View cart ({{ $cartCount }})</a></p>
+
+        @if (session('status'))
+            <p role="status">{{ session('status') }}</p>
+        @endif
+
         @if (session('order_reference'))
             <p role="status">
                 Order submitted. Your reference is
@@ -38,40 +44,21 @@
                             Rs. {{ $item->unit_price }}
                         </p>
 
-                        <form method="POST" action="{{ route('catalog.orders.store') }}">
+                        <form method="POST" action="{{ route('catalog.cart.add') }}">
                             @csrf
 
                             <input type="hidden" name="variant_id"
                                    value="{{ $item->variant_id }}">
 
-                            <input type="hidden" name="submission_key"
-                                   value="{{ \Illuminate\Support\Str::uuid() }}">
-
                             <p>
                                 <label>
-                                    Quantity
+                                    Quantity to add
                                     <input type="number" name="quantity" min="1"
                                            max="100" value="1" required>
                                 </label>
                             </p>
 
-                            <p>
-                                <label>
-                                    Name
-                                    <input type="text" name="customer_name"
-                                           maxlength="150" autocomplete="name" required>
-                                </label>
-                            </p>
-
-                            <p>
-                                <label>
-                                    Phone
-                                    <input type="tel" name="customer_phone"
-                                           maxlength="16" autocomplete="tel" required>
-                                </label>
-                            </p>
-
-                            <button type="submit">Place order</button>
+                            <button type="submit">Add to cart</button>
                         </form>
                     </li>
                 @endforeach

@@ -2,7 +2,7 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Database\Query\Builder;
+use App\Queries\CurrentCatalogVariants;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -15,7 +15,7 @@ class SupplierOfferController extends Controller
     {
         $supplier = $this->activeSupplier($request);
 
-        $variants = $this->activeCatalogVariants()
+        $variants = CurrentCatalogVariants::query()
             ->leftJoin('supplier_offers as own_offer', function ($join) use ($supplier) {
                 $join->on('own_offer.variant_id', '=', 'v.variant_id')
                     ->where('own_offer.supplier_id', $supplier->supplier_id);
@@ -61,7 +61,7 @@ class SupplierOfferController extends Controller
         ]);
         $variantId = (int) $data['variant_id'];
 
-        if (! $this->activeCatalogVariants()->where('v.variant_id', $variantId)->exists()) {
+        if (! CurrentCatalogVariants::query()->where('v.variant_id', $variantId)->exists()) {
             throw ValidationException::withMessages([
                 'variant_id' => 'Select an active catalog variant.',
             ]);
@@ -103,31 +103,6 @@ class SupplierOfferController extends Controller
         abort_unless($supplier !== null, 403);
 
         return $supplier;
-    }
-
-    private function activeCatalogVariants(): Builder
-    {
-        $currentPrices = DB::table('retail_prices')
-            ->select('variant_id')
-            ->selectRaw('MAX(effective_from) AS effective_from')
-            ->where('effective_from', '<=', now()->format('Y-m-d H:i:s.u'))
-            ->groupBy('variant_id');
-
-        return DB::table('products as p')
-            ->join('product_variants as v', 'v.product_id', '=', 'p.product_id')
-            ->joinSub($currentPrices, 'current_prices', function ($join) {
-                $join->on('current_prices.variant_id', '=', 'v.variant_id');
-            })
-            ->join('retail_prices as rp', function ($join) {
-                $join->on('rp.variant_id', '=', 'current_prices.variant_id')
-                    ->on('rp.effective_from', '=', 'current_prices.effective_from');
-            })
-            ->where('p.is_active', true)
-            ->select([
-                'v.variant_id',
-                'p.name as product_name',
-                'v.weight_grams',
-            ]);
     }
 
     private function normalizeUnitCost(string $unitCost): string
