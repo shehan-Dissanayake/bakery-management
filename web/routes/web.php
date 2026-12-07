@@ -9,13 +9,13 @@ use App\Http\Controllers\OwnerDiningTableController;
 use App\Http\Controllers\OwnerInventoryController;
 use App\Http\Controllers\OwnerPosSaleImportController;
 use App\Http\Controllers\OwnerSessionController;
+use App\Http\Controllers\StorefrontHomeController;
 use App\Http\Controllers\SupplierOfferController;
 use App\Http\Controllers\SupplierSessionController;
 use Illuminate\Support\Facades\Route;
 
-Route::get('/', function () {
-    return view('welcome');
-});
+Route::get('/', [StorefrontHomeController::class, 'index'])
+    ->name('storefront.home');
 
 Route::get('/catalog', [CatalogController::class, 'index'])
     ->name('catalog.index');
