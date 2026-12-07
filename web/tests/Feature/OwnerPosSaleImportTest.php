@@ -18,8 +18,9 @@ class OwnerPosSaleImportTest extends TestCase
 
         $this->get(route('owner.pos-sales-import.create'))
             ->assertOk()
-            ->assertSee('Local POS walk-in sale import')
+            ->assertSee('Local POS sale import')
             ->assertSee('POS transaction reference')
+            ->assertSee('Website order reference (optional)')
             ->assertSee('Add item line');
 
         $this->post(route('owner.pos-sales-import.store'), $payload)
@@ -134,6 +135,145 @@ class OwnerPosSaleImportTest extends TestCase
         $this->assertSame(5, (int) DB::table('stock_batches')->value('quantity_remaining'));
     }
 
+    public function test_owner_imports_confirmed_website_order_using_reserved_stock(): void
+    {
+        $fixture = $this->websiteOrderFixture();
+        $this->actingAs($this->owner());
+        $payload = $this->websiteSalePayload($fixture);
+
+        $this->post(route('owner.pos-sales-import.store'), $payload)
+            ->assertRedirect(route('owner.pos-sales-import.create'))
+            ->assertSessionHas('status', 'POS sale imported successfully.');
+
+        $sale = DB::table('pos_sales')->first();
+        $saleLine = DB::table('pos_sale_lines')->first();
+        $import = DB::table('pos_sale_imports')->first();
+        $reservation = DB::table('stock_reservations')->first();
+        $movement = DB::table('stock_movements')->first();
+
+        $this->assertNotNull($sale);
+        $this->assertSame($fixture['order_id'], (int) $sale->order_id);
+        $this->assertSame($fixture['outlet_id'], (int) $sale->outlet_id);
+        $this->assertSame(2, (int) $saleLine->quantity_sold);
+        $this->assertSame('PROCESSED', $import->processing_status);
+        $this->assertSame((int) $sale->sale_id, (int) $import->sale_id);
+        $this->assertSame('FULFILLED', DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('status'));
+        $this->assertSame(3, (int) DB::table('stock_batches')->where('batch_id', $fixture['batch_id'])->value('quantity_remaining'));
+        $this->assertSame('FULFILLED', $reservation->status);
+        $this->assertNotNull($reservation->closed_at);
+        $this->assertSame('SALE', $movement->movement_type);
+        $this->assertSame(-2, (int) $movement->quantity_change);
+        $this->assertSame($fixture['reservation_id'], (int) $movement->reservation_id);
+        $this->assertSame((int) $saleLine->sale_line_id, (int) $movement->sale_line_id);
+        $this->assertNull($movement->performed_by);
+        $this->assertSame(0, DB::table('stock_movements')->where('movement_type', 'WEBSITE_FULFILLMENT')->count());
+    }
+
+    public function test_identical_website_pos_retry_after_fulfillment_returns_existing_sale(): void
+    {
+        $fixture = $this->websiteOrderFixture();
+        $this->actingAs($this->owner());
+        $payload = $this->websiteSalePayload($fixture);
+
+        $this->post(route('owner.pos-sales-import.store'), $payload)->assertSessionHas('status');
+        $saleId = DB::table('pos_sales')->value('sale_id');
+
+        $this->post(route('owner.pos-sales-import.store'), $payload)
+            ->assertRedirect(route('owner.pos-sales-import.create'))
+            ->assertSessionHas('status', 'This POS sale was already processed.');
+
+        $this->assertSame((int) $saleId, (int) DB::table('pos_sales')->value('sale_id'));
+        $this->assertSame(1, DB::table('pos_sales')->count());
+        $this->assertSame(1, DB::table('pos_sale_lines')->count());
+        $this->assertSame(1, DB::table('pos_sale_imports')->count());
+        $this->assertSame(1, DB::table('stock_movements')->where('movement_type', 'SALE')->count());
+        $this->assertSame(3, (int) DB::table('stock_batches')->where('batch_id', $fixture['batch_id'])->value('quantity_remaining'));
+
+        $payload['lines'][0]['actual_unit_price'] = '59.00';
+        $this->from(route('owner.pos-sales-import.create'))
+            ->post(route('owner.pos-sales-import.store'), $payload)
+            ->assertSessionHasErrors('pos_transaction_ref');
+
+        $this->assertSame(1, DB::table('pos_sales')->count());
+        $this->assertSame(1, DB::table('stock_movements')->where('movement_type', 'SALE')->count());
+    }
+
+    public function test_website_pos_import_rejects_an_outlet_other_than_the_order_outlet(): void
+    {
+        $fixture = $this->websiteOrderFixture();
+        $otherOutletId = DB::table('outlets')->insertGetId([
+            'outlet_name' => 'Other POS Outlet',
+            'address' => 'Other local address',
+            'is_active' => true,
+        ], 'outlet_id');
+        $this->actingAs($this->owner());
+        $payload = $this->websiteSalePayload($fixture);
+        $payload['outlet_id'] = $otherOutletId;
+
+        $this->from(route('owner.pos-sales-import.create'))
+            ->post(route('owner.pos-sales-import.store'), $payload)
+            ->assertSessionHasErrors('outlet_id');
+
+        $this->assertSame(0, DB::table('pos_sales')->count());
+        $this->assertSame(0, DB::table('pos_sale_imports')->count());
+        $this->assertSame(5, (int) DB::table('stock_batches')->where('batch_id', $fixture['batch_id'])->value('quantity_remaining'));
+        $this->assertSame('ACTIVE', DB::table('stock_reservations')->value('status'));
+    }
+
+    public function test_website_pos_import_rejects_quantities_that_do_not_match_the_order(): void
+    {
+        $fixture = $this->websiteOrderFixture();
+        $this->actingAs($this->owner());
+        $payload = $this->websiteSalePayload($fixture);
+        $payload['lines'][0]['quantity'] = 3;
+
+        $this->from(route('owner.pos-sales-import.create'))
+            ->post(route('owner.pos-sales-import.store'), $payload)
+            ->assertSessionHasErrors('website_order_reference');
+
+        $this->assertSame(0, DB::table('pos_sales')->count());
+        $this->assertSame(0, DB::table('pos_sale_imports')->count());
+        $this->assertSame(5, (int) DB::table('stock_batches')->where('batch_id', $fixture['batch_id'])->value('quantity_remaining'));
+        $this->assertSame('ACTIVE', DB::table('stock_reservations')->value('status'));
+    }
+
+    public function test_dashboard_cannot_fulfill_an_order_already_fulfilled_through_pos(): void
+    {
+        $fixture = $this->websiteOrderFixture();
+        $this->actingAs($this->owner());
+
+        $this->post(route('owner.pos-sales-import.store'), $this->websiteSalePayload($fixture))
+            ->assertSessionHas('status');
+
+        $this->from(route('owner.orders.show', ['order_reference' => $fixture['order_reference']]))
+            ->post(route('owner.orders.fulfill', ['order_reference' => $fixture['order_reference']]))
+            ->assertSessionHasErrors('fulfillment');
+
+        $this->assertSame(1, DB::table('pos_sales')->count());
+        $this->assertSame(3, (int) DB::table('stock_batches')->where('batch_id', $fixture['batch_id'])->value('quantity_remaining'));
+        $this->assertSame(1, DB::table('stock_movements')->where('movement_type', 'SALE')->count());
+        $this->assertSame(0, DB::table('stock_movements')->where('movement_type', 'WEBSITE_FULFILLMENT')->count());
+    }
+
+    public function test_pos_cannot_fulfill_an_order_already_fulfilled_on_the_dashboard(): void
+    {
+        $fixture = $this->websiteOrderFixture();
+        $this->actingAs($this->owner());
+
+        $this->post(route('owner.orders.fulfill', ['order_reference' => $fixture['order_reference']]))
+            ->assertSessionHas('status', 'Order marked as fulfilled.');
+
+        $this->from(route('owner.pos-sales-import.create'))
+            ->post(route('owner.pos-sales-import.store'), $this->websiteSalePayload($fixture))
+            ->assertSessionHasErrors('website_order_reference');
+
+        $this->assertSame(0, DB::table('pos_sales')->count());
+        $this->assertSame(0, DB::table('pos_sale_imports')->count());
+        $this->assertSame(3, (int) DB::table('stock_batches')->where('batch_id', $fixture['batch_id'])->value('quantity_remaining'));
+        $this->assertSame(1, DB::table('stock_movements')->where('movement_type', 'WEBSITE_FULFILLMENT')->count());
+        $this->assertSame(0, DB::table('stock_movements')->where('movement_type', 'SALE')->count());
+    }
+
     public function test_insufficient_unreserved_stock_does_not_save_or_deduct_stock(): void
     {
         $fixture = $this->saleFixture();
@@ -228,6 +368,59 @@ class OwnerPosSaleImportTest extends TestCase
         ];
     }
 
+    private function websiteSalePayload(array $fixture): array
+    {
+        return [
+            'outlet_id' => $fixture['outlet_id'],
+            'pos_transaction_ref' => 'WEBPOS-2001',
+            'website_order_reference' => $fixture['order_reference'],
+            'sold_at' => now()->format('Y-m-d\TH:i'),
+            'lines' => [
+                [
+                    'pos_item_code' => $fixture['pos_item_code'],
+                    'quantity' => 2,
+                    'actual_unit_price' => '60.00',
+                ],
+            ],
+        ];
+    }
+
+    private function websiteOrderFixture(): array
+    {
+        $fixture = $this->saleFixture();
+        $orderReference = 'WEB-ORDER-2001';
+        $orderId = DB::table('customer_orders')->insertGetId([
+            'order_reference' => $orderReference,
+            'submission_key' => 'web-order-key-2001',
+            'customer_name' => 'POS Website Customer',
+            'customer_phone' => '555-0200',
+            'fulfilling_outlet_id' => $fixture['outlet_id'],
+            'status' => 'CONFIRMED',
+            'submitted_at' => now(),
+        ], 'order_id');
+        $orderLineId = DB::table('customer_order_lines')->insertGetId([
+            'order_id' => $orderId,
+            'variant_id' => $fixture['variant_id'],
+            'quantity_ordered' => 2,
+            'selling_unit_price' => '60.00',
+        ], 'order_line_id');
+        $reservationId = DB::table('stock_reservations')->insertGetId([
+            'order_line_id' => $orderLineId,
+            'batch_id' => $fixture['batch_id'],
+            'quantity_reserved' => 2,
+            'status' => 'ACTIVE',
+            'reserved_at' => now(),
+            'closed_at' => null,
+        ], 'reservation_id');
+
+        return array_merge($fixture, [
+            'order_id' => $orderId,
+            'order_line_id' => $orderLineId,
+            'order_reference' => $orderReference,
+            'reservation_id' => $reservationId,
+        ]);
+    }
+
     private function saleFixture(): array
     {
         $this->createSchema();
@@ -315,6 +508,25 @@ class OwnerPosSaleImportTest extends TestCase
 
     private function createSchema(): void
     {
+        Schema::create('customer_orders', function (Blueprint $table) {
+            $table->bigIncrements('order_id');
+            $table->string('order_reference', 64)->unique();
+            $table->string('submission_key', 64)->unique();
+            $table->string('customer_name', 150);
+            $table->string('customer_phone', 32);
+            $table->unsignedBigInteger('fulfilling_outlet_id')->nullable();
+            $table->string('status');
+            $table->dateTime('submitted_at');
+        });
+
+        Schema::create('customer_order_lines', function (Blueprint $table) {
+            $table->bigIncrements('order_line_id');
+            $table->unsignedBigInteger('order_id');
+            $table->unsignedBigInteger('variant_id');
+            $table->unsignedInteger('quantity_ordered');
+            $table->decimal('selling_unit_price', 12, 2);
+        });
+
         Schema::create('outlets', function (Blueprint $table) {
             $table->bigIncrements('outlet_id');
             $table->string('outlet_name');

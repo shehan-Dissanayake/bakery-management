@@ -3,11 +3,11 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Local POS walk-in sale import</title>
+    <title>Local POS sale import</title>
 </head>
 <body>
     <main>
-        <h1>Local POS walk-in sale import</h1>
+        <h1>Local POS sale import</h1>
 
         @if (session('status'))
             <p role="status">{{ session('status') }}</p>
@@ -38,6 +38,11 @@
                             </option>
                         @endforeach
                     </select>
+                </label>
+
+                <label>
+                    Website order reference (optional)
+                    <input type="text" name="website_order_reference" value="{{ old('website_order_reference') }}" maxlength="64">
                 </label>
 
                 <label>
@@ -73,7 +78,7 @@
                 </div>
 
                 <button type="button" id="add-sale-line">Add item line</button>
-                <button type="submit">Import walk-in sale</button>
+                <button type="submit">Import POS sale</button>
             </form>
 
             <template id="sale-line-template">

@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
@@ -29,6 +30,7 @@ class OwnerPosSaleImportController extends Controller
         $data = $request->validate([
             'outlet_id' => ['required', 'integer', 'min:1'],
             'pos_transaction_ref' => ['required', 'string', 'max:128'],
+            'website_order_reference' => ['nullable', 'string', 'max:64'],
             'sold_at' => ['required', 'date_format:Y-m-d\TH:i'],
             'lines' => ['required', 'array', 'min:1'],
             'lines.*.pos_item_code' => ['required', 'string', 'max:100'],
@@ -38,6 +40,8 @@ class OwnerPosSaleImportController extends Controller
 
         $outletId = (int) $data['outlet_id'];
         $transactionReference = trim($data['pos_transaction_ref']);
+        $websiteOrderReference = trim((string) ($data['website_order_reference'] ?? ''));
+        $websiteOrderReference = $websiteOrderReference === '' ? null : $websiteOrderReference;
         $soldAt = str_replace('T', ' ', $data['sold_at']).':00';
         $lines = [];
 
@@ -68,9 +72,43 @@ class OwnerPosSaleImportController extends Controller
             'sold_at' => $soldAt,
             'lines' => $canonicalLines,
         ];
+        if ($websiteOrderReference !== null) {
+            $payload['website_order_reference'] = $websiteOrderReference;
+        }
         $payloadJson = $this->canonicalJson($payload);
 
-        $result = DB::transaction(function () use ($outletId, $transactionReference, $soldAt, $lines, $payloadJson): string {
+        $result = DB::transaction(function () use ($outletId, $transactionReference, $websiteOrderReference, $soldAt, $lines, $payloadJson): string {
+            $websiteOrder = null;
+            $websiteOrderLines = collect();
+
+            if ($websiteOrderReference !== null) {
+                $websiteOrder = DB::table('customer_orders')
+                    ->where('order_reference', $websiteOrderReference)
+                    ->lockForUpdate()
+                    ->first([
+                        'order_id',
+                        'order_reference',
+                        'status',
+                        'fulfilling_outlet_id',
+                    ]);
+
+                if ($websiteOrder === null) {
+                    throw ValidationException::withMessages([
+                        'website_order_reference' => 'Select an existing confirmed website order.',
+                    ]);
+                }
+
+                $websiteOrderLines = DB::table('customer_order_lines')
+                    ->where('order_id', $websiteOrder->order_id)
+                    ->orderBy('order_line_id')
+                    ->lockForUpdate()
+                    ->get([
+                        'order_line_id',
+                        'variant_id',
+                        'quantity_ordered',
+                    ]);
+            }
+
             $outlet = DB::table('outlets')
                 ->where('outlet_id', $outletId)
                 ->lockForUpdate()
@@ -82,7 +120,7 @@ class OwnerPosSaleImportController extends Controller
                 ->where('outlet_id', $outletId)
                 ->where('pos_transaction_ref', $transactionReference)
                 ->lockForUpdate()
-                ->first(['sale_id']);
+                ->first(['sale_id', 'order_id']);
 
             if ($existingSale !== null) {
                 $existingImport = DB::table('pos_sale_imports')
@@ -96,6 +134,7 @@ class OwnerPosSaleImportController extends Controller
 
                 if (
                     $existingImport !== null
+                    && ($websiteOrder === null || (int) $existingSale->order_id === (int) $websiteOrder->order_id)
                     && $this->canonicalJson(json_decode($existingImport->payload, true, 512, JSON_THROW_ON_ERROR)) === $payloadJson
                 ) {
                     return 'duplicate';
@@ -110,6 +149,26 @@ class OwnerPosSaleImportController extends Controller
                 throw ValidationException::withMessages([
                     'outlet_id' => 'Select an active outlet.',
                 ]);
+            }
+
+            if ($websiteOrder !== null) {
+                if ((int) $websiteOrder->fulfilling_outlet_id !== $outletId) {
+                    throw ValidationException::withMessages([
+                        'outlet_id' => 'Select the outlet assigned to this website order.',
+                    ]);
+                }
+
+                if ($websiteOrder->status !== 'CONFIRMED') {
+                    throw ValidationException::withMessages([
+                        'website_order_reference' => 'Only confirmed website orders can be fulfilled through POS.',
+                    ]);
+                }
+
+                if ($websiteOrderLines->isEmpty()) {
+                    throw ValidationException::withMessages([
+                        'website_order_reference' => 'The confirmed website order has no lines to fulfill.',
+                    ]);
+                }
             }
 
             $posItemCodes = collect($lines)->pluck('pos_item_code')->unique()->values();
@@ -131,6 +190,20 @@ class OwnerPosSaleImportController extends Controller
                 }
 
                 $lines[$index]['variant_id'] = (int) $mapping->variant_id;
+            }
+
+            if ($websiteOrder !== null) {
+                $this->fulfillWebsiteOrder(
+                    $websiteOrder,
+                    $websiteOrderLines,
+                    $outletId,
+                    $transactionReference,
+                    $soldAt,
+                    $lines,
+                    $payloadJson,
+                );
+
+                return 'processed';
             }
 
             $variantIds = collect($lines)->pluck('variant_id')->unique()->values();
@@ -283,6 +356,7 @@ class OwnerPosSaleImportController extends Controller
         $oldInput = [
             'outlet_id' => $outletId,
             'pos_transaction_ref' => $transactionReference,
+            'website_order_reference' => $websiteOrderReference,
             'sold_at' => str_replace(' ', 'T', substr($soldAt, 0, 16)),
             'lines' => array_map(function ($line) {
                 return [
@@ -299,6 +373,238 @@ class OwnerPosSaleImportController extends Controller
             ->with('status', $result === 'duplicate'
                 ? 'This POS sale was already processed.'
                 : 'POS sale imported successfully.');
+    }
+
+    private function fulfillWebsiteOrder(
+        object $order,
+        Collection $orderLines,
+        int $outletId,
+        string $transactionReference,
+        string $soldAt,
+        array $lines,
+        string $payloadJson,
+    ): void {
+        $submittedQuantitiesByVariant = [];
+
+        foreach ($lines as $line) {
+            $variantId = (int) $line['variant_id'];
+            $submittedQuantitiesByVariant[$variantId] = ($submittedQuantitiesByVariant[$variantId] ?? 0) + $line['quantity'];
+        }
+
+        $orderQuantitiesByVariant = [];
+
+        foreach ($orderLines as $orderLine) {
+            $variantId = (int) $orderLine->variant_id;
+            $orderQuantitiesByVariant[$variantId] = ($orderQuantitiesByVariant[$variantId] ?? 0) + (int) $orderLine->quantity_ordered;
+        }
+
+        ksort($submittedQuantitiesByVariant, SORT_NUMERIC);
+        ksort($orderQuantitiesByVariant, SORT_NUMERIC);
+
+        if ($submittedQuantitiesByVariant !== $orderQuantitiesByVariant) {
+            throw ValidationException::withMessages([
+                'website_order_reference' => 'POS quantities must exactly match the confirmed website order by variant.',
+            ]);
+        }
+
+        $lineIds = $orderLines->pluck('order_line_id');
+        $linesById = $orderLines->keyBy('order_line_id');
+        $candidateReservations = DB::table('stock_reservations')
+            ->whereIn('order_line_id', $lineIds)
+            ->where('status', 'ACTIVE')
+            ->orderBy('reservation_id')
+            ->get([
+                'reservation_id',
+                'order_line_id',
+                'batch_id',
+                'quantity_reserved',
+            ]);
+
+        if ($candidateReservations->isEmpty()) {
+            throw ValidationException::withMessages([
+                'website_order_reference' => 'Active reservations no longer cover every order line. No sale was saved.',
+            ]);
+        }
+
+        $batchIds = $candidateReservations->pluck('batch_id')->unique()->sort()->values();
+        $batches = DB::table('stock_batches as b')
+            ->join('purchase_lines as pl', 'pl.purchase_line_id', '=', 'b.purchase_line_id')
+            ->join('supplier_offers as so', 'so.offer_id', '=', 'pl.offer_id')
+            ->join('purchases as pu', 'pu.purchase_id', '=', 'pl.purchase_id')
+            ->whereIn('b.batch_id', $batchIds)
+            ->orderBy('b.batch_id')
+            ->lockForUpdate()
+            ->get([
+                'b.batch_id',
+                'b.quantity_remaining',
+                'b.expiry_date',
+                'so.variant_id',
+                'pu.receiving_outlet_id as outlet_id',
+            ])
+            ->keyBy('batch_id');
+
+        if ($batches->count() !== $batchIds->count()) {
+            throw ValidationException::withMessages([
+                'website_order_reference' => 'A reserved stock batch is missing or inconsistent. No sale was saved.',
+            ]);
+        }
+
+        $activeReservations = DB::table('stock_reservations')
+            ->whereIn('batch_id', $batchIds)
+            ->where('status', 'ACTIVE')
+            ->orderBy('reservation_id')
+            ->lockForUpdate()
+            ->get([
+                'reservation_id',
+                'order_line_id',
+                'batch_id',
+                'quantity_reserved',
+            ]);
+        $orderReservations = $activeReservations
+            ->whereIn('order_line_id', $lineIds)
+            ->values();
+
+        if ($orderReservations->count() !== $candidateReservations->count()) {
+            throw ValidationException::withMessages([
+                'website_order_reference' => 'Active reservations changed while preparing the POS sale. No sale was saved.',
+            ]);
+        }
+
+        $reservedByLine = $orderReservations
+            ->groupBy('order_line_id')
+            ->map(fn ($reservations) => (int) $reservations->sum('quantity_reserved'));
+
+        foreach ($orderLines as $orderLine) {
+            if ((int) $reservedByLine->get($orderLine->order_line_id, 0) !== (int) $orderLine->quantity_ordered) {
+                throw ValidationException::withMessages([
+                    'website_order_reference' => 'Active reservations do not exactly cover every order line. No sale was saved.',
+                ]);
+            }
+        }
+
+        $reservedByBatch = $activeReservations
+            ->groupBy('batch_id')
+            ->map(fn ($reservations) => (int) $reservations->sum('quantity_reserved'));
+
+        foreach ($reservedByBatch as $batchId => $reservedQuantity) {
+            $batch = $batches->get($batchId);
+
+            if ($batch === null || (int) $batch->quantity_remaining < $reservedQuantity) {
+                throw ValidationException::withMessages([
+                    'website_order_reference' => 'A reserved batch has insufficient remaining stock. No sale was saved.',
+                ]);
+            }
+        }
+
+        $linesByVariant = collect($lines)->groupBy('variant_id');
+        $today = today()->toDateString();
+
+        foreach ($orderReservations as $reservation) {
+            $orderLine = $linesById->get($reservation->order_line_id);
+            $batch = $batches->get($reservation->batch_id);
+
+            if (
+                $orderLine === null
+                || $batch === null
+                || (int) $batch->variant_id !== (int) $orderLine->variant_id
+                || (int) $batch->outlet_id !== $outletId
+                || (string) $batch->expiry_date < $today
+                || $linesByVariant->get((int) $orderLine->variant_id) === null
+            ) {
+                throw ValidationException::withMessages([
+                    'website_order_reference' => 'A reserved batch is expired or does not match the order and outlet. No sale was saved.',
+                ]);
+            }
+        }
+
+        if (DB::table('stock_movements')
+            ->whereIn('reservation_id', $orderReservations->pluck('reservation_id'))
+            ->exists()) {
+            throw ValidationException::withMessages([
+                'website_order_reference' => 'A stock movement already exists for an active reservation. No sale was saved.',
+            ]);
+        }
+
+        $saleId = DB::table('pos_sales')->insertGetId([
+            'outlet_id' => $outletId,
+            'pos_transaction_ref' => $transactionReference,
+            'sold_at' => $soldAt,
+            'order_id' => $order->order_id,
+        ], 'sale_id');
+        $saleLineIdsByVariant = [];
+
+        foreach ($lines as $line) {
+            $saleLineId = DB::table('pos_sale_lines')->insertGetId([
+                'sale_id' => $saleId,
+                'variant_id' => $line['variant_id'],
+                'quantity_sold' => $line['quantity'],
+                'actual_unit_price' => $line['actual_unit_price'],
+            ], 'sale_line_id');
+            $saleLineIdsByVariant[$line['variant_id']] ??= $saleLineId;
+        }
+
+        $closedAt = now();
+
+        foreach ($orderReservations as $reservation) {
+            $quantity = (int) $reservation->quantity_reserved;
+            $batchUpdated = DB::table('stock_batches')
+                ->where('batch_id', $reservation->batch_id)
+                ->where('quantity_remaining', '>=', $quantity)
+                ->decrement('quantity_remaining', $quantity);
+
+            if ($batchUpdated !== 1) {
+                throw ValidationException::withMessages([
+                    'website_order_reference' => 'A reserved batch no longer has sufficient stock. No sale was saved.',
+                ]);
+            }
+
+            $saleLineId = $saleLineIdsByVariant[(int) $batches->get($reservation->batch_id)->variant_id];
+            DB::table('stock_movements')->insert([
+                'batch_id' => $reservation->batch_id,
+                'movement_type' => 'SALE',
+                'quantity_change' => -$quantity,
+                'occurred_at' => $soldAt,
+                'performed_by' => null,
+                'sale_line_id' => $saleLineId,
+                'reason' => 'Local POS import '.$transactionReference.' fulfilled website order '.$order->order_reference,
+                'reservation_id' => $reservation->reservation_id,
+            ]);
+
+            $reservationUpdated = DB::table('stock_reservations')
+                ->where('reservation_id', $reservation->reservation_id)
+                ->where('status', 'ACTIVE')
+                ->update([
+                    'status' => 'FULFILLED',
+                    'closed_at' => $closedAt,
+                ]);
+
+            if ($reservationUpdated !== 1) {
+                throw ValidationException::withMessages([
+                    'website_order_reference' => 'An active reservation changed while importing the POS sale. No sale was saved.',
+                ]);
+            }
+        }
+
+        $orderUpdated = DB::table('customer_orders')
+            ->where('order_id', $order->order_id)
+            ->where('status', 'CONFIRMED')
+            ->update(['status' => 'FULFILLED']);
+
+        if ($orderUpdated !== 1) {
+            throw ValidationException::withMessages([
+                'website_order_reference' => 'The website order changed while importing the POS sale. No sale was saved.',
+            ]);
+        }
+
+        DB::table('pos_sale_imports')->insert([
+            'outlet_id' => $outletId,
+            'pos_transaction_ref' => $transactionReference,
+            'payload' => $payloadJson,
+            'processing_status' => 'PROCESSED',
+            'review_reason' => null,
+            'sale_id' => $saleId,
+            'received_at' => now(),
+        ]);
     }
 
     private function authorizeLocalOwner(Request $request): void
