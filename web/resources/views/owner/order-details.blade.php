@@ -32,6 +32,25 @@
         @if ($can_confirm_order)
             <form method="POST" action="{{ route('owner.orders.confirm', ['order_reference' => $order->order_reference]) }}">
                 @csrf
+                @if ($order->fulfilling_outlet_id === null)
+                    <label>
+                        Fulfilling outlet
+                        <select name="outlet_id" required>
+                            <option value="">Select an active outlet</option>
+                            @foreach ($activeOutlets as $outlet)
+                                <option value="{{ $outlet->outlet_id }}"
+                                    @selected((string) old('outlet_id') === (string) $outlet->outlet_id)>
+                                    {{ $outlet->outlet_name }}
+                                </option>
+                            @endforeach
+                        </select>
+                    </label>
+                    @if ($activeOutlets->isEmpty())
+                        <p>No active outlets are available for fulfillment.</p>
+                    @endif
+                @else
+                    <p>Fulfilling outlet is assigned to {{ $order->fulfilling_outlet_name ?? 'outlet #'.$order->fulfilling_outlet_id }} and cannot be changed here.</p>
+                @endif
                 <button type="submit">Confirm order and reserve stock</button>
             </form>
         @endif

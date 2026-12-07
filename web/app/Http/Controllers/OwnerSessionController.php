@@ -235,6 +235,7 @@ class OwnerSessionController extends Controller
         return view('owner.order-details', [
             'order' => $order,
             'lines' => $lines,
+            'activeOutlets' => $activeOutlets,
             'formatted_order_total' => $this->formatMinorUnits($totalMinorUnits),
             'can_record_purchases' => in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
             'can_confirm_order' => in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
@@ -249,7 +250,11 @@ class OwnerSessionController extends Controller
 
         abort_unless($owner->role === 'BUSINESS_OWNER' && $owner->is_active, 403);
 
-        DB::transaction(function () use ($order_reference): void {
+        $data = $request->validate([
+            'outlet_id' => ['nullable', 'integer', 'min:1'],
+        ]);
+
+        DB::transaction(function () use ($order_reference, $data): void {
             $order = DB::table('customer_orders')
                 ->where('order_reference', $order_reference)
                 ->lockForUpdate()
@@ -283,20 +288,76 @@ class OwnerSessionController extends Controller
                 ]);
             }
 
+            $variantDetails = DB::table('product_variants as v')
+                ->join('products as p', 'p.product_id', '=', 'v.product_id')
+                ->whereIn('v.variant_id', $lines->pluck('variant_id')->unique())
+                ->get([
+                    'v.variant_id',
+                    'p.name as product_name',
+                    'v.weight_grams',
+                ])
+                ->keyBy('variant_id');
+            $lines->each(function ($line) use ($variantDetails): void {
+                $variant = $variantDetails->get($line->variant_id);
+                $line->product_name = $variant->product_name ?? 'Variant '.$line->variant_id;
+                $line->weight_grams = $variant->weight_grams ?? null;
+            });
+
+            $selectedOutletId = $order->fulfilling_outlet_id === null
+                ? (isset($data['outlet_id']) ? (int) $data['outlet_id'] : null)
+                : (int) $order->fulfilling_outlet_id;
+
+            if ($selectedOutletId === null) {
+                throw ValidationException::withMessages([
+                    'outlet_id' => 'Select an active fulfilling outlet before confirming this order.',
+                ]);
+            }
+
+            if (
+                $order->fulfilling_outlet_id !== null
+                && isset($data['outlet_id'])
+                && (int) $data['outlet_id'] !== $selectedOutletId
+            ) {
+                throw ValidationException::withMessages([
+                    'outlet_id' => 'This order is already assigned to a different fulfilling outlet.',
+                ]);
+            }
+
+            $outlet = DB::table('outlets')
+                ->where('outlet_id', $selectedOutletId)
+                ->lockForUpdate()
+                ->first(['outlet_id', 'outlet_name', 'is_active']);
+
+            if ($outlet === null || ! $outlet->is_active) {
+                throw ValidationException::withMessages([
+                    'outlet_id' => 'Select an active fulfilling outlet.',
+                ]);
+            }
+
+            $orderLineIds = $lines->pluck('order_line_id')
+                ->map(fn ($lineId) => (int) $lineId)
+                ->values();
+            $variantIds = $lines->pluck('variant_id')->unique()->values();
+            $cancelledOrderLineIds = DB::table('customer_order_lines as linked_line')
+                ->join('customer_orders as linked_order', 'linked_order.order_id', '=', 'linked_line.order_id')
+                ->whereIn('linked_line.variant_id', $variantIds)
+                ->where('linked_order.status', 'CANCELLED')
+                ->pluck('linked_line.order_line_id')
+                ->map(fn ($lineId) => (int) $lineId);
+            $eligibleOrderLineIds = $orderLineIds->merge($cancelledOrderLineIds)->unique()->values();
             $batchQuery = DB::table('stock_batches as b')
                 ->join('purchase_lines as pl', 'pl.purchase_line_id', '=', 'b.purchase_line_id')
                 ->join('supplier_offers as so', 'so.offer_id', '=', 'pl.offer_id')
                 ->join('purchases as pu', 'pu.purchase_id', '=', 'pl.purchase_id')
-                ->join('outlets as outlet', 'outlet.outlet_id', '=', 'pu.receiving_outlet_id')
-                ->whereIn('so.variant_id', $lines->pluck('variant_id')->unique())
+                ->whereIn('so.variant_id', $variantIds)
+                ->where('pu.receiving_outlet_id', $selectedOutletId)
                 ->where('b.expiry_date', '>=', today()->toDateString())
-                ->where('outlet.is_active', true)
+                ->where(function ($query) use ($eligibleOrderLineIds): void {
+                    $query->whereIn('pl.order_line_id', $eligibleOrderLineIds)
+                        ->orWhereNull('pl.order_line_id');
+                })
                 ->orderBy('b.batch_id')
                 ->lockForUpdate();
-
-            if ($order->fulfilling_outlet_id !== null) {
-                $batchQuery->where('pu.receiving_outlet_id', $order->fulfilling_outlet_id);
-            }
 
             $batches = $batchQuery->get([
                 'b.batch_id',
@@ -304,7 +365,12 @@ class OwnerSessionController extends Controller
                 'b.quantity_remaining',
                 'so.variant_id',
                 'pu.receiving_outlet_id as outlet_id',
+                'pl.order_line_id as purchase_order_line_id',
             ]);
+
+            $batches->each(function ($batch) use ($orderLineIds): void {
+                $batch->pool_priority = $orderLineIds->contains((int) $batch->purchase_order_line_id) ? 0 : 1;
+            });
 
             $reservedQuantitiesByBatch = collect();
 
@@ -324,31 +390,26 @@ class OwnerSessionController extends Controller
                 $batch->available_quantity = max(0, (int) $batch->quantity_remaining - $reserved);
             });
 
-            $outletIds = $batches->pluck('outlet_id')
-                ->map(fn ($outletId) => (int) $outletId)
-                ->unique()
-                ->sort()
-                ->values();
-            $allocations = null;
-            $selectedOutletId = null;
+            $reservationPlan = $this->planReservationsForOutlet($lines, $batches, $selectedOutletId);
 
-            foreach ($outletIds as $outletId) {
-                $candidateAllocations = $this->planReservationsForOutlet($lines, $batches, $outletId);
+            if ($reservationPlan['shortages'] !== []) {
+                $shortages = collect($reservationPlan['shortages'])
+                    ->map(function ($shortage) {
+                        $weight = $shortage['weight_grams'] === null
+                            ? ''
+                            : ' ('.rtrim(rtrim((string) $shortage['weight_grams'], '0'), '.').' g)';
 
-                if ($candidateAllocations !== null) {
-                    $allocations = $candidateAllocations;
-                    $selectedOutletId = $outletId;
-                    break;
-                }
-            }
+                        return $shortage['product_name'].$weight.': short '
+                            .$shortage['shortage'].' of '.$shortage['requested'].' units';
+                    })
+                    ->implode('; ');
 
-            if ($allocations === null || $selectedOutletId === null) {
                 throw ValidationException::withMessages([
-                    'stock' => 'No single active outlet has enough unreserved, unexpired stock for every order line.',
+                    'stock' => 'Insufficient eligible stock at '.$outlet->outlet_name.': '.$shortages.'.',
                 ]);
             }
 
-            foreach ($allocations as $allocation) {
+            foreach ($reservationPlan['allocations'] as $allocation) {
                 DB::table('stock_reservations')->insert([
                     'order_line_id' => $allocation['order_line_id'],
                     'batch_id' => $allocation['batch_id'],
@@ -965,11 +1026,17 @@ class OwnerSessionController extends Controller
         return substr($minorUnits, 0, -2).'.'.substr($minorUnits, -2);
     }
 
-    private function planReservationsForOutlet(Collection $orderLines, Collection $batches, int $outletId): ?array
+    private function planReservationsForOutlet(Collection $orderLines, Collection $batches, int $outletId): array
     {
         $outletBatches = $batches
             ->filter(fn ($batch) => (int) $batch->outlet_id === $outletId)
             ->sort(function ($left, $right) {
+                $poolOrder = (int) $left->pool_priority <=> (int) $right->pool_priority;
+
+                if ($poolOrder !== 0) {
+                    return $poolOrder;
+                }
+
                 $expiryOrder = strcmp((string) $left->expiry_date, (string) $right->expiry_date);
 
                 return $expiryOrder !== 0
@@ -985,9 +1052,11 @@ class OwnerSessionController extends Controller
         }
 
         $allocations = [];
+        $shortages = [];
 
         foreach ($orderLines as $line) {
             $quantityNeeded = (int) $line->quantity_ordered;
+            $requested = $quantityNeeded;
 
             foreach ($outletBatches as $batch) {
                 if ((int) $batch->variant_id !== (int) $line->variant_id) {
@@ -1016,10 +1085,18 @@ class OwnerSessionController extends Controller
             }
 
             if ($quantityNeeded > 0) {
-                return null;
+                $shortages[] = [
+                    'product_name' => $line->product_name,
+                    'weight_grams' => $line->weight_grams,
+                    'requested' => $requested,
+                    'shortage' => $quantityNeeded,
+                ];
             }
         }
 
-        return $allocations;
+        return [
+            'allocations' => $allocations,
+            'shortages' => $shortages,
+        ];
     }
 }

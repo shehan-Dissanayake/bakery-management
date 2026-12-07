@@ -621,7 +621,9 @@ class OwnerOrderDetailsTest extends TestCase
         $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
 
         $this->from($detailsUrl)
-            ->post(route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]))
+            ->post(route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]), [
+                'outlet_id' => $outletId,
+            ])
             ->assertRedirect($detailsUrl)
             ->assertSessionHas('status', 'Order confirmed and stock reserved.');
 
@@ -647,6 +649,224 @@ class OwnerOrderDetailsTest extends TestCase
             ->assertDontSee('Confirm order and reserve stock');
     }
 
+    public function test_confirmation_requires_an_active_selected_outlet(): void
+    {
+        $fixture = $this->receivingFixture();
+        $inactiveOutletId = $this->createOutlet('Inactive Outlet', false);
+        $batchId = $this->createReceivedBatch($fixture, $inactiveOutletId, 5, today()->addDays(10)->toDateString());
+        $confirmUrl = route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]);
+        $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
+        $this->actingAs($this->owner());
+
+        $this->from($detailsUrl)
+            ->post($confirmUrl)
+            ->assertSessionHasErrors('outlet_id');
+
+        $this->from($detailsUrl)
+            ->post($confirmUrl, ['outlet_id' => $inactiveOutletId])
+            ->assertSessionHasErrors('outlet_id');
+
+        $this->assertSame('SUBMITTED', DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('status'));
+        $this->assertNull(DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('fulfilling_outlet_id'));
+        $this->assertSame(0, DB::table('stock_reservations')->count());
+        $this->assertSame(5, (int) DB::table('stock_batches')->where('batch_id', $batchId)->value('quantity_remaining'));
+    }
+
+    public function test_confirmation_reserves_multiple_exact_variants_order_stock_first_and_general_stock_second(): void
+    {
+        $fixture = $this->receivingFixture();
+        $outletId = $this->createOutlet('Confirmation Outlet');
+        $ownFirstVariantBatchId = $this->createReceivedBatch(
+            $fixture,
+            $outletId,
+            5,
+            today()->addDays(20)->toDateString(),
+        );
+        $generalFirstVariantBatchId = $this->createStockBatch(
+            $fixture['supplier_id'],
+            $fixture['offer_id'],
+            null,
+            $outletId,
+            5,
+            today()->addDay()->toDateString(),
+        );
+
+        $secondVariantId = DB::table('product_variants')->insertGetId([
+            'product_id' => $fixture['product_id'],
+            'weight_grams' => '100.000',
+            'sku' => 'PLAIN-100',
+        ], 'variant_id');
+        $secondLineId = DB::table('customer_order_lines')->insertGetId([
+            'order_id' => $fixture['order_id'],
+            'variant_id' => $secondVariantId,
+            'quantity_ordered' => 4,
+            'selling_unit_price' => '90.00',
+        ], 'order_line_id');
+        $secondOfferId = DB::table('supplier_offers')->insertGetId([
+            'supplier_id' => $fixture['supplier_id'],
+            'variant_id' => $secondVariantId,
+            'unit_cost' => '65.00',
+            'is_active' => true,
+        ], 'offer_id');
+        $ownSecondVariantBatchId = $this->createStockBatch(
+            $fixture['supplier_id'],
+            $secondOfferId,
+            $secondLineId,
+            $outletId,
+            2,
+            today()->addDays(30)->toDateString(),
+        );
+        $generalSecondVariantBatchId = $this->createStockBatch(
+            $fixture['supplier_id'],
+            $secondOfferId,
+            null,
+            $outletId,
+            2,
+            today()->addDays(5)->toDateString(),
+        );
+
+        $this->actingAs($this->owner())
+            ->post(route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]), [
+                'outlet_id' => $outletId,
+            ])
+            ->assertSessionHas('status', 'Order confirmed and stock reserved.');
+
+        $reservations = DB::table('stock_reservations')
+            ->orderBy('order_line_id')
+            ->orderBy('batch_id')
+            ->get();
+
+        $this->assertSame(3, $reservations->count());
+        $this->assertSame([
+            [$fixture['order_line_id'], $ownFirstVariantBatchId, 5],
+            [$secondLineId, $ownSecondVariantBatchId, 2],
+            [$secondLineId, $generalSecondVariantBatchId, 2],
+        ], $reservations->map(fn ($reservation) => [
+            (int) $reservation->order_line_id,
+            (int) $reservation->batch_id,
+            (int) $reservation->quantity_reserved,
+        ])->all());
+        $this->assertSame(5, (int) DB::table('stock_batches')->where('batch_id', $ownFirstVariantBatchId)->value('quantity_remaining'));
+        $this->assertSame(5, (int) DB::table('stock_batches')->where('batch_id', $generalFirstVariantBatchId)->value('quantity_remaining'));
+        $this->assertSame(2, (int) DB::table('stock_batches')->where('batch_id', $ownSecondVariantBatchId)->value('quantity_remaining'));
+        $this->assertSame(2, (int) DB::table('stock_batches')->where('batch_id', $generalSecondVariantBatchId)->value('quantity_remaining'));
+        $this->assertSame($outletId, (int) DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('fulfilling_outlet_id'));
+    }
+
+    public function test_confirmation_can_reuse_stock_linked_to_a_cancelled_order(): void
+    {
+        $fixture = $this->receivingFixture();
+        $outletId = $this->createOutlet('Confirmation Outlet');
+        $cancelledOrderId = DB::table('customer_orders')->insertGetId([
+            'order_reference' => 'ORD-CANCELLED-STOCK',
+            'status' => 'CANCELLED',
+            'submitted_at' => '2026-12-04 10:00:00',
+            'customer_name' => 'Cancelled Customer',
+            'customer_phone' => '+94770000000',
+        ], 'order_id');
+        $cancelledLineId = DB::table('customer_order_lines')->insertGetId([
+            'order_id' => $cancelledOrderId,
+            'variant_id' => $fixture['variant_id'],
+            'quantity_ordered' => 5,
+            'selling_unit_price' => '60.00',
+        ], 'order_line_id');
+        $batchId = $this->createStockBatch(
+            $fixture['supplier_id'],
+            $fixture['offer_id'],
+            $cancelledLineId,
+            $outletId,
+            5,
+            today()->addDays(10)->toDateString(),
+        );
+        DB::table('stock_reservations')->insert([
+            'order_line_id' => $cancelledLineId,
+            'batch_id' => $batchId,
+            'quantity_reserved' => 5,
+            'status' => 'RELEASED',
+            'reserved_at' => now()->subDay(),
+            'closed_at' => now(),
+        ]);
+
+        $this->actingAs($this->owner())
+            ->post(route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]), [
+                'outlet_id' => $outletId,
+            ])
+            ->assertSessionHas('status', 'Order confirmed and stock reserved.');
+
+        $this->assertSame(2, DB::table('stock_reservations')->count());
+        $this->assertSame('RELEASED', DB::table('stock_reservations')->where('order_line_id', $cancelledLineId)->value('status'));
+        $this->assertSame($batchId, (int) DB::table('stock_reservations')->where('order_line_id', $fixture['order_line_id'])->value('batch_id'));
+        $this->assertSame(5, (int) DB::table('stock_batches')->where('batch_id', $batchId)->value('quantity_remaining'));
+    }
+
+    public function test_stock_linked_to_another_open_order_is_not_eligible_for_confirmation(): void
+    {
+        $fixture = $this->receivingFixture();
+        $outletId = $this->createOutlet('Confirmation Outlet');
+        $openOrderId = DB::table('customer_orders')->insertGetId([
+            'order_reference' => 'ORD-OPEN-STOCK',
+            'status' => 'SUBMITTED',
+            'submitted_at' => '2026-12-04 10:00:00',
+            'customer_name' => 'Open Customer',
+            'customer_phone' => '+94770000000',
+        ], 'order_id');
+        $openLineId = DB::table('customer_order_lines')->insertGetId([
+            'order_id' => $openOrderId,
+            'variant_id' => $fixture['variant_id'],
+            'quantity_ordered' => 5,
+            'selling_unit_price' => '60.00',
+        ], 'order_line_id');
+        $this->createStockBatch(
+            $fixture['supplier_id'],
+            $fixture['offer_id'],
+            $openLineId,
+            $outletId,
+            5,
+            today()->addDays(10)->toDateString(),
+        );
+
+        $this->actingAs($this->owner())
+            ->from(route('owner.orders.show', ['order_reference' => $fixture['order_reference']]))
+            ->post(route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]), [
+                'outlet_id' => $outletId,
+            ])
+            ->assertSessionHasErrors('stock');
+
+        $this->assertSame('SUBMITTED', DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('status'));
+        $this->assertNull(DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('fulfilling_outlet_id'));
+        $this->assertSame(0, DB::table('stock_reservations')->count());
+    }
+
+    public function test_shortage_on_one_variant_rolls_back_all_reservations_and_outlet_assignment(): void
+    {
+        $fixture = $this->receivingFixture();
+        $outletId = $this->createOutlet('Confirmation Outlet');
+        $batchId = $this->createReceivedBatch($fixture, $outletId, 5, today()->addDays(10)->toDateString());
+        $secondVariantId = DB::table('product_variants')->insertGetId([
+            'product_id' => $fixture['product_id'],
+            'weight_grams' => '100.000',
+            'sku' => 'PLAIN-100',
+        ], 'variant_id');
+        DB::table('customer_order_lines')->insert([
+            'order_id' => $fixture['order_id'],
+            'variant_id' => $secondVariantId,
+            'quantity_ordered' => 1,
+            'selling_unit_price' => '90.00',
+        ]);
+
+        $this->actingAs($this->owner())
+            ->from(route('owner.orders.show', ['order_reference' => $fixture['order_reference']]))
+            ->post(route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]), [
+                'outlet_id' => $outletId,
+            ])
+            ->assertSessionHasErrors('stock');
+
+        $this->assertSame('SUBMITTED', DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('status'));
+        $this->assertNull(DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('fulfilling_outlet_id'));
+        $this->assertSame(0, DB::table('stock_reservations')->count());
+        $this->assertSame(5, (int) DB::table('stock_batches')->where('batch_id', $batchId)->value('quantity_remaining'));
+    }
+
     public function test_repeated_confirmation_does_not_reserve_stock_twice(): void
     {
         $fixture = $this->receivingFixture();
@@ -656,7 +876,9 @@ class OwnerOrderDetailsTest extends TestCase
         $detailsUrl = route('owner.orders.show', ['order_reference' => $fixture['order_reference']]);
         $confirmUrl = route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]);
 
-        $this->from($detailsUrl)->post($confirmUrl)->assertSessionHas('status');
+        $this->from($detailsUrl)
+            ->post($confirmUrl, ['outlet_id' => $outletId])
+            ->assertSessionHas('status');
         $this->from($detailsUrl)->post($confirmUrl)->assertSessionHasErrors('order');
 
         $this->assertSame(1, DB::table('stock_reservations')->count());
@@ -692,7 +914,9 @@ class OwnerOrderDetailsTest extends TestCase
         $this->actingAs($this->owner());
 
         $this->from(route('owner.orders.show', ['order_reference' => $fixture['order_reference']]))
-            ->post(route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]))
+            ->post(route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]), [
+                'outlet_id' => $outletId,
+            ])
             ->assertSessionHasErrors('stock');
 
         $this->assertSame(1, DB::table('stock_reservations')->count());
@@ -723,6 +947,33 @@ class OwnerOrderDetailsTest extends TestCase
 
         $this->assertSame(0, DB::table('stock_reservations')->count());
         $this->assertSame('SUBMITTED', DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('status'));
+    }
+
+    public function test_confirmation_preserves_an_assigned_outlet_and_rejects_a_different_selection(): void
+    {
+        $fixture = $this->receivingFixture();
+        $assignedOutletId = $this->createOutlet('Assigned Outlet');
+        $otherOutletId = $this->createOutlet('Other Outlet');
+        $this->createReceivedBatch($fixture, $assignedOutletId, 5, today()->addDays(10)->toDateString());
+        DB::table('customer_orders')
+            ->where('order_id', $fixture['order_id'])
+            ->update(['fulfilling_outlet_id' => $assignedOutletId]);
+        $this->actingAs($this->owner());
+        $confirmUrl = route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]);
+
+        $this->from(route('owner.orders.show', ['order_reference' => $fixture['order_reference']]))
+            ->post($confirmUrl, ['outlet_id' => $otherOutletId])
+            ->assertSessionHasErrors('outlet_id');
+
+        $this->assertSame('SUBMITTED', DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('status'));
+        $this->assertSame($assignedOutletId, (int) DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('fulfilling_outlet_id'));
+        $this->assertSame(0, DB::table('stock_reservations')->count());
+
+        $this->from(route('owner.orders.show', ['order_reference' => $fixture['order_reference']]))
+            ->post($confirmUrl)
+            ->assertSessionHas('status', 'Order confirmed and stock reserved.');
+
+        $this->assertSame($assignedOutletId, (int) DB::table('customer_orders')->where('order_id', $fixture['order_id'])->value('fulfilling_outlet_id'));
     }
 
     public function test_any_unreservable_order_line_prevents_all_partial_reservations(): void
@@ -761,7 +1012,9 @@ class OwnerOrderDetailsTest extends TestCase
         $this->actingAs($this->owner());
 
         $this->from(route('owner.orders.show', ['order_reference' => $fixture['order_reference']]))
-            ->post(route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]))
+            ->post(route('owner.orders.confirm', ['order_reference' => $fixture['order_reference']]), [
+                'outlet_id' => $firstOutletId,
+            ])
             ->assertSessionHasErrors('stock');
 
         $this->assertSame(0, DB::table('stock_reservations')->count());
@@ -1277,6 +1530,37 @@ class OwnerOrderDetailsTest extends TestCase
 
         return DB::table('stock_batches')->insertGetId([
             'purchase_line_id' => $fixture['purchase_line_id'],
+            'quantity_received' => $quantity,
+            'quantity_remaining' => $quantity,
+            'expiry_date' => $expiryDate,
+            'received_at' => now(),
+        ], 'batch_id');
+    }
+
+    private function createStockBatch(
+        int $supplierId,
+        int $offerId,
+        ?int $orderLineId,
+        int $outletId,
+        int $quantity,
+        string $expiryDate,
+    ): int {
+        $purchaseId = DB::table('purchases')->insertGetId([
+            'supplier_id' => $supplierId,
+            'receiving_outlet_id' => $outletId,
+            'recorded_by' => 1,
+            'purchased_at' => now(),
+        ], 'purchase_id');
+        $purchaseLineId = DB::table('purchase_lines')->insertGetId([
+            'purchase_id' => $purchaseId,
+            'offer_id' => $offerId,
+            'quantity_ordered' => $quantity,
+            'agreed_unit_cost' => '40.00',
+            'order_line_id' => $orderLineId,
+        ], 'purchase_line_id');
+
+        return DB::table('stock_batches')->insertGetId([
+            'purchase_line_id' => $purchaseLineId,
             'quantity_received' => $quantity,
             'quantity_remaining' => $quantity,
             'expiry_date' => $expiryDate,
