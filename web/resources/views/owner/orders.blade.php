@@ -24,7 +24,7 @@
                 <table class="portal-table">
                     <thead>
                         <tr>
-                            <th scope="col">Reference</th>
+                            <th scope="col">Order number</th>
                             <th scope="col">Status</th>
                             <th scope="col">Submitted at</th>
                         </tr>
@@ -34,7 +34,7 @@
                             <tr>
                                 <td>
                                     <a class="portal-link" href="{{ route('owner.orders.show', ['order_reference' => $order->order_reference]) }}">
-                                        {{ $order->order_reference }}
+                                        {{ $order->order_number }}
                                     </a>
                                 </td>
                                 <td><span class="portal-status">{{ $order->status }}</span></td>
