@@ -10,6 +10,8 @@ export default defineConfig({
                 'resources/js/app.js',
                 'resources/css/storefront-home.css',
                 'resources/js/storefront-home.js',
+                'resources/css/storefront-shopping.css',
+                'resources/js/storefront-shopping.js',
             ],
             refresh: true,
         }),

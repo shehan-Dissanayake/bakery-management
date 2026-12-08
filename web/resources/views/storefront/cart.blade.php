@@ -1,156 +1,115 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Your cart</title>
-</head>
-<body>
-    <main>
-        <h1>Your cart</h1>
-        <p><a href="{{ route('catalog.index') }}">Continue shopping</a></p>
+@extends('layouts.storefront', ['title' => 'Your cart'])
 
-        @if (session('status'))
-            <p role="status">{{ session('status') }}</p>
-        @endif
+@section('content')
+    <section class="store-intro reveal" aria-labelledby="cart-title">
+        <p class="eyebrow"><span class="eyebrow-number">02</span> Your selection</p>
+        <div class="store-intro__row">
+            <div>
+                <h1 id="cart-title">Your <em>cart.</em></h1>
+                <p class="store-intro__copy">A little something good is almost yours.</p>
+            </div>
+            <a class="store-text-link" href="{{ route('catalog.index') }}">Continue shopping <span aria-hidden="true">↗</span></a>
+        </div>
+    </section>
 
-        @if (session('cart_notice'))
-            <p role="alert">{{ session('cart_notice') }}</p>
-        @endif
-
-        @if (session('cart_review_changes'))
-            <section role="alert">
-                <h2>Review cart changes</h2>
-                <p>A price or availability changed since you reviewed your cart. Check the current details before continuing.</p>
-                <ul>
-                    @foreach (session('cart_review_changes') as $change)
-                        <li>
-                            {{ $change['name'] }}:
-                            @if ($change['unavailable'])
-                                now unavailable; remove it from your cart to continue.
-                            @else
-                                previously Rs. {{ $change['previous_price'] }},
-                                now Rs. {{ $change['current_price'] }}.
-                            @endif
-                        </li>
-                    @endforeach
-                </ul>
-            </section>
-        @endif
-
-        @if (session('cart_unavailable'))
-            <p role="alert">
-                These items are unavailable. Remove them before checkout:
-                {{ implode(', ', session('cart_unavailable')) }}
-            </p>
-        @endif
-
-        @if ($errors->any())
-            <ul role="alert">
-                @foreach ($errors->all() as $error)
-                    <li>{{ $error }}</li>
+    @if (session('cart_review_changes'))
+        <section class="store-notice store-notice--alert reveal" role="alert" aria-labelledby="cart-review-title">
+            <h2 id="cart-review-title">Review cart changes</h2>
+            <p>A price or availability changed since you reviewed your cart. Check the current details before continuing.</p>
+            <ul>
+                @foreach (session('cart_review_changes') as $change)
+                    <li>
+                        {{ $change['name'] }}:
+                        @if ($change['unavailable'])
+                            now unavailable; remove it from your cart to continue.
+                        @else
+                            previously Rs. {{ $change['previous_price'] }},
+                            now Rs. {{ $change['current_price'] }}.
+                        @endif
+                    </li>
                 @endforeach
             </ul>
-        @endif
+        </section>
+    @endif
 
-        @if ($lines === [])
-            <p>Your cart is empty.</p>
-        @else
-            <table>
-                <thead>
-                    <tr>
-                        <th scope="col">Item</th>
-                        <th scope="col">Quantity</th>
-                        <th scope="col">Current price</th>
-                        <th scope="col">Line total</th>
-                        <th scope="col">Actions</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @foreach ($lines as $line)
-                        <tr>
-                            <td>
-                                {{ $line['name'] }}
+    @if (session('cart_unavailable'))
+        <p class="store-notice store-notice--alert" role="alert">
+            These items are unavailable. Remove them before checkout:
+            {{ implode(', ', session('cart_unavailable')) }}
+        </p>
+    @endif
+
+    @if ($lines === [])
+        <section class="store-empty reveal">
+            <span class="store-empty__mark" aria-hidden="true">✳</span>
+            <h2>Your cart is waiting for something warm.</h2>
+            <p>Browse today’s selection and add a bakery favourite to get started.</p>
+            <a class="store-button store-button--dark" href="{{ route('catalog.index') }}">Continue shopping <span aria-hidden="true">↗</span></a>
+        </section>
+    @else
+        <section class="cart-layout reveal" aria-label="Cart items and total">
+            <div class="cart-lines">
+                @foreach ($lines as $line)
+                    <article class="cart-line">
+                        <div class="cart-line__description">
+                            <span class="cart-line__number" aria-hidden="true">{{ str_pad((string) $loop->iteration, 2, '0', STR_PAD_LEFT) }}</span>
+                            <div>
+                                <h2>{{ $line['name'] }}</h2>
                                 @if ($line['weight'] !== null)
-                                    — {{ $line['weight'] }} g
+                                    <p>{{ $line['weight'] }} g</p>
                                 @endif
-                            </td>
-                            <td>{{ $line['quantity'] }}</td>
-                            <td>
-                                @if ($line['available'])
-                                    Rs. {{ $line['unit_price'] }}
-                                @else
-                                    Unavailable
-                                @endif
-                            </td>
-                            <td>
-                                @if ($line['available'])
-                                    Rs. {{ $line['line_total'] }}
-                                @else
-                                    —
-                                @endif
-                            </td>
-                            <td>
-                                <form method="POST"
-                                      action="{{ route('catalog.cart.update', ['variant_id' => $line['variant_id']]) }}">
-                                    @csrf
-                                    <label>
-                                        Quantity
-                                        <input type="number" name="quantity" min="1" max="100"
-                                               value="{{ $line['quantity'] }}" required>
-                                    </label>
-                                    <button type="submit">Update</button>
-                                </form>
-                                <form method="POST"
-                                      action="{{ route('catalog.cart.remove', ['variant_id' => $line['variant_id']]) }}">
-                                    @csrf
-                                    <button type="submit">Remove</button>
-                                </form>
-                            </td>
-                        </tr>
-                    @endforeach
-                </tbody>
-                <tfoot>
-                    <tr>
-                        <th colspan="3" scope="row">Cart total at current prices</th>
-                        <td>Rs. {{ $cartTotal }}</td>
-                        <td></td>
-                    </tr>
-                </tfoot>
-            </table>
+                            </div>
+                        </div>
+                        <div class="cart-line__price">
+                            <span>Unit price</span>
+                            @if ($line['available'])
+                                <strong>Rs. {{ $line['unit_price'] }}</strong>
+                            @else
+                                <strong class="unavailable-label">Unavailable</strong>
+                            @endif
+                        </div>
+                        <div class="cart-line__quantity">
+                            <form method="POST" action="{{ route('catalog.cart.update', ['variant_id' => $line['variant_id']]) }}">
+                                @csrf
+                                <label for="cart-quantity-{{ $line['variant_id'] }}">Quantity</label>
+                                <div class="cart-line__quantity-controls">
+                                    <input id="cart-quantity-{{ $line['variant_id'] }}" type="number" name="quantity"
+                                           min="1" max="100" value="{{ $line['quantity'] }}" required>
+                                    <button class="store-button store-button--small store-button--outline" type="submit">Update</button>
+                                </div>
+                            </form>
+                        </div>
+                        <div class="cart-line__total">
+                            <span>Line total</span>
+                            @if ($line['available'])
+                                <strong>Rs. {{ $line['line_total'] }}</strong>
+                            @else
+                                <strong>—</strong>
+                            @endif
+                        </div>
+                        <form class="cart-line__remove" method="POST"
+                              action="{{ route('catalog.cart.remove', ['variant_id' => $line['variant_id']]) }}">
+                            @csrf
+                            <button class="store-text-link store-text-link--remove" type="submit">Remove <span aria-hidden="true">×</span></button>
+                        </form>
+                    </article>
+                @endforeach
+            </div>
 
-            @if ($allAvailable)
-                <section>
-                    <h2>Checkout</h2>
-                    <p>Submitting creates an order only. Inventory confirmation, payment, and delivery are handled separately.</p>
-                    <form method="POST" action="{{ route('catalog.checkout.store') }}">
-                        @csrf
-                        <input type="hidden" name="submission_key" value="{{ $submissionKey }}">
-                        <input type="hidden" name="cart_id" value="{{ $cartId }}">
-                        <input type="hidden" name="review_token" value="{{ $reviewToken }}">
-                        @foreach ($lines as $line)
-                            <input type="hidden" name="checkout_lines[{{ $line['variant_id'] }}]"
-                                   value="{{ $line['quantity'] }}">
-                        @endforeach
-                        <p>
-                            <label for="customer-name">Name</label>
-                            <input id="customer-name" type="text" name="customer_name"
-                                   maxlength="150" autocomplete="name"
-                                   value="{{ old('customer_name') }}" required>
-                        </p>
-                        <p>
-                            <label for="customer-phone">Phone</label>
-                            <input id="customer-phone" type="tel" name="customer_phone"
-                                   maxlength="16" autocomplete="tel"
-                                   value="{{ old('customer_phone') }}" required>
-                        </p>
-                        <button type="submit">Place order</button>
-                    </form>
-                </section>
-            @else
-                <p>Remove unavailable items before checkout.</p>
-            @endif
-        @endif
-    </main>
-</body>
-</html>
+            <aside class="cart-summary" aria-labelledby="cart-summary-title">
+                <p class="eyebrow">The little details</p>
+                <h2 id="cart-summary-title">Your total</h2>
+                <p class="cart-summary__total">Rs. {{ $cartTotal }}</p>
+                <p class="cart-summary__note">Calculated from current server prices. Final availability and pricing are checked again when you submit.</p>
+                @if ($allAvailable)
+                    <a class="store-button store-button--dark store-button--wide" href="{{ route('catalog.checkout') }}">
+                        Continue to checkout <span aria-hidden="true">↗</span>
+                    </a>
+                @else
+                    <p class="cart-summary__blocked">Remove unavailable items before checkout.</p>
+                @endif
+                <a class="store-text-link cart-summary__continue" href="{{ route('catalog.index') }}">Continue shopping</a>
+            </aside>
+        </section>
+    @endif
+@endsection

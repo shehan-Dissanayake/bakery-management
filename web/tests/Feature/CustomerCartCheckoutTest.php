@@ -26,9 +26,15 @@ class CustomerCartCheckoutTest extends TestCase
 
         $cartResponse = $this->get(route('catalog.cart'))->assertOk();
         $payload = $this->checkoutPayload($cartResponse->viewData());
+        $this->get(route('catalog.checkout'))
+            ->assertOk()
+            ->assertSee('Order summary')
+            ->assertSee('Rs. 360.00')
+            ->assertSee('Place order');
         $this->post(route('catalog.checkout.store'), $payload)
-            ->assertRedirect(route('catalog.index'))
-            ->assertSessionHas('order_reference');
+            ->assertRedirect(route('catalog.confirmation'))
+            ->assertSessionHas('order_reference')
+            ->assertSessionHas('order_status', 'SUBMITTED');
 
         $order = DB::table('customer_orders')->first();
         $this->assertNotNull($order);
@@ -47,7 +53,40 @@ class CustomerCartCheckoutTest extends TestCase
         $this->assertSame(45.0, (float) $lines->get($plainBunId)->selling_unit_price);
         $this->assertSame(3, (int) $lines->get($chocolateBunId)->quantity_ordered);
         $this->assertSame(90.0, (float) $lines->get($chocolateBunId)->selling_unit_price);
-        $this->get(route('catalog.cart'))->assertSee('Your cart is empty.');
+        $this->get(route('catalog.confirmation'))
+            ->assertOk()
+            ->assertSee($order->order_reference)
+            ->assertSee('has not confirmed it yet')
+            ->assertDontSee('Rs. 360.00');
+        $this->get(route('catalog.cart'))->assertSee('Your cart is waiting for something warm.');
+    }
+
+    public function test_checkout_page_shows_empty_state_and_validation_errors_without_losing_the_cart(): void
+    {
+        $this->createSchema();
+
+        $this->get(route('catalog.checkout'))
+            ->assertOk()
+            ->assertSee('Your cart is empty.')
+            ->assertSee('Browse the menu');
+        $this->get(route('catalog.confirmation'))
+            ->assertRedirect(route('catalog.index'));
+
+        $variantId = $this->createVariant('Plain Bun', '60.000', 'PLAIN-60', '45.00');
+        $this->post(route('catalog.cart.add'), [
+            'variant_id' => $variantId,
+            'quantity' => 2,
+        ]);
+        $checkout = $this->get(route('catalog.checkout'))->assertOk();
+        $payload = $this->checkoutPayload($checkout->viewData());
+        $payload['customer_name'] = '';
+
+        $this->from(route('catalog.checkout'))
+            ->post(route('catalog.checkout.store'), $payload)
+            ->assertRedirect(route('catalog.checkout'))
+            ->assertSessionHasErrors('customer_name');
+
+        $this->assertSame([$variantId => 2], session('customer_cart'));
     }
 
     public function test_cart_additions_updates_removals_and_quantity_limits_are_applied(): void
@@ -130,7 +169,7 @@ class CustomerCartCheckoutTest extends TestCase
         );
 
         $this->post(route('catalog.checkout.store'), $updatedPayload)
-            ->assertRedirect(route('catalog.index'));
+            ->assertRedirect(route('catalog.confirmation'));
 
         $this->assertSame(1, DB::table('customer_orders')->count());
         $this->assertSame(55.0, (float) DB::table('customer_order_lines')->value('selling_unit_price'));
@@ -212,7 +251,7 @@ class CustomerCartCheckoutTest extends TestCase
         $cart = $this->get(route('catalog.cart'))->assertOk();
         $payload = $this->checkoutPayload($cart->viewData());
         $this->post(route('catalog.checkout.store'), $payload)
-            ->assertRedirect(route('catalog.index'))
+            ->assertRedirect(route('catalog.confirmation'))
             ->assertSessionHas('order_reference');
 
         $order = DB::table('customer_orders')->first();
@@ -220,7 +259,7 @@ class CustomerCartCheckoutTest extends TestCase
         $this->assertSame([], session('customer_cart', []));
 
         $this->post(route('catalog.checkout.store'), $payload)
-            ->assertRedirect(route('catalog.index'))
+            ->assertRedirect(route('catalog.confirmation'))
             ->assertSessionHas('order_reference', $order->order_reference);
 
         $this->assertSame(1, DB::table('customer_orders')->count());
