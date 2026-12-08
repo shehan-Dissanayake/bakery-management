@@ -17,17 +17,17 @@ class OwnerInventoryTest extends TestCase
         $this->get(route('owner.inventory'))
             ->assertRedirect(route('login'));
 
-        foreach ([
-            ['role' => 'STAFF', 'is_active' => true],
-            ['role' => 'BUSINESS_OWNER', 'is_active' => false],
-        ] as $attributes) {
-            $user = new User;
-            $user->forceFill($attributes);
+        $wrongRole = new User;
+        $wrongRole->forceFill(['role' => 'STAFF', 'is_active' => true]);
+        $this->actingAs($wrongRole)
+            ->get(route('owner.inventory'))
+            ->assertForbidden();
 
-            $this->actingAs($user)
-                ->get(route('owner.inventory'))
-                ->assertForbidden();
-        }
+        $inactiveOwner = new User;
+        $inactiveOwner->forceFill(['role' => 'BUSINESS_OWNER', 'is_active' => false]);
+        $this->actingAs($inactiveOwner)
+            ->get(route('owner.inventory'))
+            ->assertForbidden();
 
         $this->actingAs($this->owner())
             ->get(route('owner.inventory'))
@@ -53,6 +53,41 @@ class OwnerInventoryTest extends TestCase
 
                 return true;
             });
+    }
+
+    public function test_staff_dashboard_and_inventory_use_only_the_signed_in_outlets_assignment(): void
+    {
+        $fixture = $this->inventoryFixture();
+        $staff = new User;
+        $staff->forceFill([
+            'user_id' => 20,
+            'role' => 'OUTLET_STAFF',
+            'supplier_id' => null,
+            'outlet_id' => $fixture['central_outlet_id'],
+            'is_active' => true,
+        ]);
+
+        $this->actingAs($staff)
+            ->get(route('staff.dashboard'))
+            ->assertOk()
+            ->assertSee('Central Outlet staff dashboard')
+            ->assertSee(route('dine-in.bookings'), false)
+            ->assertSee(route('staff.inventory'), false);
+
+        $this->get(route('staff.inventory', ['outlet_id' => $fixture['harbor_outlet_id']]))
+            ->assertOk()
+            ->assertSee('<h1>Central Outlet inventory</h1>', false)
+            ->assertDontSee('Harbor Outlet')
+            ->assertViewHas('inventoryByOutlet', function ($inventoryByOutlet) use ($fixture) {
+                $this->assertSame(
+                    [$fixture['central_outlet_id']],
+                    $inventoryByOutlet->keys()->map(fn ($id) => (int) $id)->all(),
+                );
+
+                return true;
+            });
+
+        $this->get(route('owner.inventory'))->assertForbidden();
     }
 
     public function test_inventory_keeps_weight_variants_separate_and_totals_stock_per_batch(): void

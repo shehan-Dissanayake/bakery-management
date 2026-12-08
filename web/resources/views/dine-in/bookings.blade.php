@@ -9,6 +9,10 @@
     <main>
         <h1>Dine-in bookings</h1>
 
+        @unless ($isOwner)
+            <p><a href="{{ route('staff.dashboard') }}">Outlet dashboard</a></p>
+        @endunless
+
         @if (session('status'))
             <p role="status">{{ session('status') }}</p>
         @endif

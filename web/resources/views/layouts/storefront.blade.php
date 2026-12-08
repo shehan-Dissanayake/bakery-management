@@ -65,7 +65,6 @@
             <a href="{{ route('catalog.index') }}">Menu</a>
             <a href="{{ route('catalog.cart') }}">Cart</a>
             <a href="{{ route('customer.login') }}">Customer sign in</a>
-            <a href="{{ route('staff.login') }}">Staff sign in</a>
         </nav>
         <span class="footer-endmark" aria-hidden="true">✳</span>
     </footer>
