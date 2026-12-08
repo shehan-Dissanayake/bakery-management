@@ -248,6 +248,42 @@ class InventoryConcurrencyTest extends TestCase
         );
     }
 
+    public function test_two_concurrent_walk_in_profile_creates_cannot_duplicate_a_normalized_phone(): void
+    {
+        $fixture = $this->catalogFixture();
+        $batchId = $this->stockBatch($fixture, null, 2);
+        $phone = '+94771234567';
+        $workers = [
+            'first' => [
+                'action' => 'create-customer-profile',
+                'owner_id' => $fixture['owner_id'],
+                'input' => [
+                    'barrier_batch_id' => $batchId,
+                    'name' => 'First Walk-in',
+                    'phone' => $phone,
+                    'normalized_phone' => $phone,
+                ],
+            ],
+            'second' => [
+                'action' => 'create-customer-profile',
+                'owner_id' => $fixture['owner_id'],
+                'input' => [
+                    'barrier_batch_id' => $batchId,
+                    'name' => 'Second Walk-in',
+                    'phone' => $phone,
+                    'normalized_phone' => $phone,
+                ],
+            ],
+        ];
+
+        $results = $this->runCompetingRequests('stock_batches', 'batch_id', $batchId, $workers);
+        $statuses = array_column($results, 'status');
+        sort($statuses);
+
+        $this->assertSame(['duplicate', 'success'], $statuses);
+        $this->assertSame(1, DB::table('customer_profiles')->where('normalized_phone', $phone)->count());
+    }
+
     private function assertSafeInnoDbTestDatabase(): void
     {
         $connection = DB::connection();
@@ -262,6 +298,7 @@ class InventoryConcurrencyTest extends TestCase
         $this->assertNotSame(strtolower($this->defaultApplicationDatabase), strtolower($database));
 
         $this->ensureDiningBookingSchema();
+        $this->ensureCustomerProfileSchema();
 
         $requiredTables = [
             'customer_orders',
@@ -310,6 +347,24 @@ class InventoryConcurrencyTest extends TestCase
             $migration = require base_path('database/migrations/2026_12_07_000000_create_dining_tables_and_bookings.php');
             $migration->up();
         }
+    }
+
+    private function ensureCustomerProfileSchema(): void
+    {
+        $hasProfiles = Schema::hasTable('customer_profiles');
+        $hasOrderLink = Schema::hasColumn('customer_orders', 'customer_profile_id');
+        $hasBookingLink = Schema::hasColumn('dine_in_bookings', 'customer_profile_id');
+
+        if ($hasProfiles || $hasOrderLink || $hasBookingLink) {
+            if (! $hasProfiles || ! $hasOrderLink || ! $hasBookingLink) {
+                throw new RuntimeException('The isolated database has only part of the customer profile schema.');
+            }
+
+            return;
+        }
+
+        $migration = require base_path('database/migrations/2026_12_08_000000_add_customer_profiles_and_links.php');
+        $migration->up();
     }
 
     private function readDefaultApplicationDatabase(): string

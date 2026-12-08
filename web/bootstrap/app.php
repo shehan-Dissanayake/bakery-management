@@ -13,6 +13,10 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->redirectGuestsTo(function (Request $request): string {
+            if ($request->is('customer/*')) {
+                return route('customer.login');
+            }
+
             return $request->is('supplier/*')
                 ? route('supplier.login')
                 : route('login');

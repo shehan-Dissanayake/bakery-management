@@ -2,8 +2,10 @@
 
 namespace Tests\Feature;
 
+use App\Models\User;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
@@ -12,6 +14,7 @@ class CustomerCartCheckoutTest extends TestCase
     public function test_customer_can_checkout_multiple_cart_items_at_the_current_prices(): void
     {
         $this->createSchema();
+        $this->signInAsCustomer();
         $plainBunId = $this->createVariant('Plain Bun', '60.000', 'PLAIN-60', '45.00');
         $chocolateBunId = $this->createVariant('Chocolate Bun', '100.000', 'CHOCOLATE-100', '90.00');
 
@@ -40,7 +43,7 @@ class CustomerCartCheckoutTest extends TestCase
         $this->assertNotNull($order);
         $this->assertSame('SUBMITTED', $order->status);
         $this->assertSame('Local Customer', $order->customer_name);
-        $this->assertSame('+15551234567', $order->customer_phone);
+        $this->assertSame('+94771234567', $order->customer_phone);
 
         $lines = DB::table('customer_order_lines')
             ->where('order_id', $order->order_id)
@@ -61,7 +64,7 @@ class CustomerCartCheckoutTest extends TestCase
         $this->get(route('catalog.cart'))->assertSee('Your cart is waiting for something warm.');
     }
 
-    public function test_checkout_page_shows_empty_state_and_validation_errors_without_losing_the_cart(): void
+    public function test_guest_checkout_requires_sign_in_without_losing_the_cart(): void
     {
         $this->createSchema();
 
@@ -79,13 +82,12 @@ class CustomerCartCheckoutTest extends TestCase
         ]);
         $checkout = $this->get(route('catalog.checkout'))->assertOk();
         $payload = $this->checkoutPayload($checkout->viewData());
-        $payload['customer_name'] = '';
 
         $this->from(route('catalog.checkout'))
             ->post(route('catalog.checkout.store'), $payload)
-            ->assertRedirect(route('catalog.checkout'))
-            ->assertSessionHasErrors('customer_name');
+            ->assertRedirect(route('customer.login'));
 
+        $this->assertSame(0, DB::table('customer_orders')->count());
         $this->assertSame([$variantId => 2], session('customer_cart'));
     }
 
@@ -137,6 +139,7 @@ class CustomerCartCheckoutTest extends TestCase
     public function test_price_changes_are_shown_for_review_before_checkout(): void
     {
         $this->createSchema();
+        $this->signInAsCustomer();
         $variantId = $this->createVariant('Plain Bun', '60.000', 'PLAIN-60', '45.00');
         $this->post(route('catalog.cart.add'), [
             'variant_id' => $variantId,
@@ -178,6 +181,7 @@ class CustomerCartCheckoutTest extends TestCase
     public function test_unavailable_item_is_reviewed_and_blocks_checkout_until_removed(): void
     {
         $this->createSchema();
+        $this->signInAsCustomer();
         $variantId = $this->createVariant('Plain Bun', '60.000', 'PLAIN-60', '45.00');
         $this->post(route('catalog.cart.add'), [
             'variant_id' => $variantId,
@@ -206,6 +210,7 @@ class CustomerCartCheckoutTest extends TestCase
     public function test_checkout_rolls_back_order_and_lines_when_a_line_insert_fails(): void
     {
         $this->createSchema();
+        $this->signInAsCustomer();
         $plainBunId = $this->createVariant('Plain Bun', '60.000', 'PLAIN-60', '45.00');
         $chocolateBunId = $this->createVariant('Chocolate Bun', '100.000', 'CHOCOLATE-100', '90.00');
 
@@ -238,6 +243,7 @@ class CustomerCartCheckoutTest extends TestCase
     public function test_identical_checkout_retry_returns_the_original_order_after_cart_clear(): void
     {
         $this->createSchema();
+        $this->signInAsCustomer();
         $plainBunId = $this->createVariant('Plain Bun', '60.000', 'PLAIN-60', '45.00');
         $chocolateBunId = $this->createVariant('Chocolate Bun', '100.000', 'CHOCOLATE-100', '90.00');
 
@@ -314,6 +320,17 @@ class CustomerCartCheckoutTest extends TestCase
 
     private function createSchema(): void
     {
+        Schema::create('users', function (Blueprint $table) {
+            $table->bigIncrements('user_id');
+            $table->string('email', 254)->unique();
+            $table->string('password_hash', 255);
+            $table->string('role');
+            $table->unsignedBigInteger('supplier_id')->nullable();
+            $table->unsignedBigInteger('outlet_id')->nullable();
+            $table->boolean('is_active')->default(true);
+            $table->dateTime('created_at')->nullable();
+        });
+
         Schema::create('products', function (Blueprint $table) {
             $table->bigIncrements('product_id');
             $table->string('name', 150);
@@ -355,5 +372,35 @@ class CustomerCartCheckoutTest extends TestCase
             $table->unsignedInteger('quantity_ordered');
             $table->decimal('selling_unit_price', 12, 2);
         });
+
+        Schema::create('dine_in_bookings', function (Blueprint $table) {
+            $table->bigIncrements('booking_id');
+            $table->string('party_name', 150);
+        });
+
+        $migration = require base_path('database/migrations/2026_12_08_000000_add_customer_profiles_and_links.php');
+        $migration->up();
+    }
+
+    private function signInAsCustomer(): void
+    {
+        $userId = DB::table('users')->insertGetId([
+            'email' => 'customer@example.test',
+            'password_hash' => Hash::make('customer-test-password'),
+            'role' => 'CUSTOMER',
+            'supplier_id' => null,
+            'outlet_id' => null,
+            'is_active' => true,
+        ], 'user_id');
+        DB::table('customer_profiles')->insert([
+            'name' => 'Local Customer',
+            'phone' => '+94771234567',
+            'normalized_phone' => '+94771234567',
+            'user_id' => $userId,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->actingAs(User::query()->findOrFail($userId));
     }
 }

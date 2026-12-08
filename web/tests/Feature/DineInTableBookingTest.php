@@ -48,6 +48,12 @@ class DineInTableBookingTest extends TestCase
         $this->actingAs($supplier)
             ->get(route('dine-in.bookings'))
             ->assertForbidden();
+        $this->actingAs($owner)
+            ->post(route('dine-in.bookings.customer-lookup'), [
+                'outlet_id' => $firstOutletId,
+                'phone' => '0771234567',
+            ])
+            ->assertForbidden();
         $this->actingAs($inactiveOwner)
             ->get(route('dine-in.bookings'))
             ->assertForbidden();
@@ -77,6 +83,10 @@ class DineInTableBookingTest extends TestCase
             'party_size' => 2,
             'mode' => 'seat',
             'dining_table_id' => $firstTableId,
+        ])->assertForbidden();
+        $this->post(route('dine-in.bookings.customer-lookup'), [
+            'outlet_id' => $secondOutletId,
+            'phone' => '0771234567',
         ])->assertForbidden();
         $this->get(route('owner.dining-tables'))->assertForbidden();
 
@@ -274,6 +284,72 @@ class DineInTableBookingTest extends TestCase
         $this->assertNotNull($booking->cancelled_at);
     }
 
+    public function test_staff_can_find_or_create_a_walk_in_profile_for_a_booking(): void
+    {
+        $this->createSchema();
+        $outletId = $this->createOutlet('Central Outlet');
+        $staff = $this->createUser('OUTLET_STAFF', $outletId);
+        $tableId = $this->createTable($outletId, 'A1', 4);
+
+        $this->actingAs($staff)
+            ->post(route('dine-in.bookings.customer-lookup'), [
+                'outlet_id' => $outletId,
+                'phone' => '077 123 4567',
+                'party_size' => 2,
+            ])
+            ->assertRedirect(route('dine-in.bookings', ['outlet_id' => $outletId, 'party_size' => 2]))
+            ->assertSessionHas('status', 'No profile matches that number. Create a walk-in profile to continue.');
+
+        $this->get(route('dine-in.bookings', ['outlet_id' => $outletId, 'party_size' => 2]))
+            ->assertOk()
+            ->assertSee('Create a walk-in profile below');
+
+        $this->post(route('dine-in.bookings.store'), [
+            'outlet_id' => $outletId,
+            'customer_lookup_phone' => '+94771234567',
+            'new_customer_name' => 'Walk-in Customer',
+            'new_customer_phone' => '0771234567',
+            'party_size' => 2,
+            'mode' => 'seat',
+            'dining_table_id' => $tableId,
+        ])->assertRedirect(route('dine-in.bookings', ['outlet_id' => $outletId]));
+
+        $profile = DB::table('customer_profiles')->where('normalized_phone', '+94771234567')->first();
+        $booking = DB::table('dine_in_bookings')->first();
+        $this->assertNotNull($profile);
+        $this->assertNull($profile->user_id);
+        $this->assertSame('Walk-in Customer', $profile->name);
+        $this->assertSame((int) $profile->customer_profile_id, (int) $booking->customer_profile_id);
+        $this->assertSame('Walk-in Customer', $booking->party_name);
+
+        $this->post(route('dine-in.bookings.customer-lookup'), [
+            'outlet_id' => $outletId,
+            'phone' => '+94 77 123 4567',
+            'party_size' => 2,
+        ])->assertSessionHas('status', 'Customer profile found. Confirm the name before continuing.');
+
+        $this->get(route('dine-in.bookings', ['outlet_id' => $outletId, 'party_size' => 2]))
+            ->assertOk()
+            ->assertSee('Walk-in Customer')
+            ->assertSee('+94771234567');
+
+        $this->post(route('dine-in.bookings.store'), [
+            'outlet_id' => $outletId,
+            'customer_profile_id' => $profile->customer_profile_id,
+            'customer_lookup_phone' => '+94771234567',
+            'confirm_profile' => '1',
+            'party_size' => 2,
+            'mode' => 'wait',
+        ])->assertRedirect(route('dine-in.bookings', ['outlet_id' => $outletId]));
+
+        $bookings = DB::table('dine_in_bookings')->orderBy('booking_id')->get();
+        $this->assertCount(2, $bookings);
+        $this->assertSame((int) $profile->customer_profile_id, (int) $bookings[1]->customer_profile_id);
+        $this->assertSame('Walk-in Customer', $bookings[1]->party_name);
+        $this->assertSame('Walk-in Customer', DB::table('customer_profiles')->where('customer_profile_id', $profile->customer_profile_id)->value('name'));
+        $this->assertSame(1, DB::table('customer_profiles')->count());
+    }
+
     private function createSchema(): void
     {
         Schema::create('outlets', function (Blueprint $table): void {
@@ -293,8 +369,15 @@ class DineInTableBookingTest extends TestCase
             $table->boolean('is_active')->default(true);
         });
 
+        Schema::create('customer_orders', function (Blueprint $table): void {
+            $table->bigIncrements('order_id');
+            $table->string('customer_name', 150);
+        });
+
         $migration = require base_path('database/migrations/2026_12_07_000000_create_dining_tables_and_bookings.php');
         $migration->up();
+        $customerMigration = require base_path('database/migrations/2026_12_08_000000_add_customer_profiles_and_links.php');
+        $customerMigration->up();
     }
 
     private function createOutlet(string $name, bool $isActive = true): int

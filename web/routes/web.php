@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\CatalogController;
+use App\Http\Controllers\CustomerAccountController;
 use App\Http\Controllers\CustomerCartController;
 use App\Http\Controllers\DineInBookingController;
 use App\Http\Controllers\OutletStaffSessionController;
@@ -26,6 +27,20 @@ Route::get('/catalog/cart', [CustomerCartController::class, 'show'])
 Route::get('/catalog/checkout', [CustomerCartController::class, 'showCheckout'])
     ->name('catalog.checkout');
 
+Route::get('/customer/register', [CustomerAccountController::class, 'showRegistration'])
+    ->name('customer.register');
+
+Route::post('/customer/register', [CustomerAccountController::class, 'register'])
+    ->middleware('throttle:5,1')
+    ->name('customer.register.store');
+
+Route::get('/customer/login', [CustomerAccountController::class, 'showLogin'])
+    ->name('customer.login');
+
+Route::post('/customer/login', [CustomerAccountController::class, 'login'])
+    ->middleware('throttle:5,1')
+    ->name('customer.login.store');
+
 Route::get('/catalog/order-confirmation', [CustomerCartController::class, 'confirmation'])
     ->name('catalog.confirmation');
 
@@ -40,6 +55,20 @@ Route::post('/catalog/cart/{variant_id}/remove', [CustomerCartController::class,
 
 Route::post('/catalog/checkout', [CustomerCartController::class, 'checkout'])
     ->name('catalog.checkout.store');
+
+Route::middleware('auth')->group(function () {
+    Route::get('/customer/profile', [CustomerAccountController::class, 'profile'])
+        ->name('customer.profile');
+
+    Route::put('/customer/profile', [CustomerAccountController::class, 'updateProfile'])
+        ->name('customer.profile.update');
+
+    Route::get('/customer/orders', [CustomerAccountController::class, 'orders'])
+        ->name('customer.orders');
+
+    Route::post('/customer/logout', [CustomerAccountController::class, 'logout'])
+        ->name('customer.logout');
+});
 
 Route::get('/owner/login', [OwnerSessionController::class, 'create'])
     ->name('login');
@@ -104,6 +133,10 @@ Route::middleware('auth')->group(function () {
 
     Route::post('/dine-in/bookings', [DineInBookingController::class, 'store'])
         ->name('dine-in.bookings.store');
+
+    Route::post('/dine-in/bookings/customer-lookup', [DineInBookingController::class, 'lookupCustomer'])
+        ->middleware('throttle:30,1')
+        ->name('dine-in.bookings.customer-lookup');
 
     Route::post('/dine-in/bookings/{booking_id}/seat', [DineInBookingController::class, 'seatWaiting'])
         ->name('dine-in.bookings.seat');

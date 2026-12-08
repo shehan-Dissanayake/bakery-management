@@ -58,9 +58,14 @@ class CustomerCartController extends Controller
         return view('storefront.cart', $this->cartViewData());
     }
 
-    public function showCheckout(): View
+    public function showCheckout(Request $request): View|RedirectResponse
     {
-        return view('storefront.checkout', $this->cartViewData());
+        $profile = $this->authenticatedCustomerProfile($request);
+
+        return view('storefront.checkout', [
+            ...$this->cartViewData(),
+            'customerProfile' => $profile,
+        ]);
     }
 
     public function confirmation(): View|RedirectResponse
@@ -150,9 +155,15 @@ class CustomerCartController extends Controller
 
     public function checkout(Request $request): RedirectResponse
     {
+        $profile = $this->authenticatedCustomerProfile($request);
+
+        if ($profile === null) {
+            $request->session()->put('url.intended', route('catalog.checkout'));
+
+            return redirect()->route('customer.login');
+        }
+
         $data = $request->validate([
-            'customer_name' => ['required', 'string', 'max:150'],
-            'customer_phone' => ['required', 'string', 'regex:/^\+?[0-9]{7,15}$/'],
             'submission_key' => ['required', 'uuid'],
             'cart_id' => ['required', 'uuid'],
             'review_token' => ['required', 'string', 'regex:/\A[a-f0-9]{64}\z/'],
@@ -164,7 +175,7 @@ class CustomerCartController extends Controller
         $existingOrder = $this->existingOrder($data['submission_key']);
 
         if ($existingOrder !== null) {
-            return $this->returnExistingOrder($existingOrder, $data, $submittedLines);
+            return $this->returnExistingOrder($existingOrder, $data, $submittedLines, $profile);
         }
 
         $cart = $this->cartContents();
@@ -184,7 +195,7 @@ class CustomerCartController extends Controller
         }
 
         try {
-            $result = DB::transaction(function () use ($cart, $review, $data): array {
+            $result = DB::transaction(function () use ($cart, $review, $data, $profile): array {
                 $variantIds = array_keys($cart);
                 sort($variantIds, SORT_NUMERIC);
 
@@ -220,8 +231,9 @@ class CustomerCartController extends Controller
                 $orderId = DB::table('customer_orders')->insertGetId([
                     'order_reference' => $reference,
                     'submission_key' => $data['submission_key'],
-                    'customer_name' => $data['customer_name'],
-                    'customer_phone' => $data['customer_phone'],
+                    'customer_profile_id' => $profile->customer_profile_id,
+                    'customer_name' => $profile->name,
+                    'customer_phone' => $profile->phone,
                     'status' => 'SUBMITTED',
                     'submitted_at' => now(),
                 ], 'order_id');
@@ -249,7 +261,7 @@ class CustomerCartController extends Controller
                 throw $exception;
             }
 
-            return $this->returnExistingOrder($existingOrder, $data, $submittedLines);
+            return $this->returnExistingOrder($existingOrder, $data, $submittedLines, $profile);
         }
 
         if ($result['status'] === 'review') {
@@ -456,14 +468,17 @@ class CustomerCartController extends Controller
             ->first([
                 'order_id',
                 'order_reference',
-                'customer_name',
-                'customer_phone',
+                'customer_profile_id',
                 'status',
             ]);
     }
 
-    private function returnExistingOrder(object $order, array $data, array $submittedLines): RedirectResponse
-    {
+    private function returnExistingOrder(
+        object $order,
+        array $data,
+        array $submittedLines,
+        object $profile,
+    ): RedirectResponse {
         $existingLines = DB::table('customer_order_lines')
             ->where('order_id', $order->order_id)
             ->orderBy('variant_id')
@@ -473,8 +488,7 @@ class CustomerCartController extends Controller
         ksort($existingLines, SORT_NUMERIC);
 
         if (
-            $order->customer_name !== $data['customer_name']
-            || $order->customer_phone !== $data['customer_phone']
+            (int) $order->customer_profile_id !== (int) $profile->customer_profile_id
             || $existingLines !== $submittedLines
         ) {
             throw ValidationException::withMessages([
@@ -490,6 +504,25 @@ class CustomerCartController extends Controller
                 'order_reference' => $order->order_reference,
                 'order_status' => $order->status,
             ]);
+    }
+
+    private function authenticatedCustomerProfile(Request $request): ?object
+    {
+        $user = $request->user();
+
+        if ($user === null) {
+            return null;
+        }
+
+        abort_unless($user->role === 'CUSTOMER' && $user->is_active, 403);
+
+        $profile = DB::table('customer_profiles')
+            ->where('user_id', $user->user_id)
+            ->first(['customer_profile_id', 'name', 'phone']);
+
+        abort_if($profile === null, 403);
+
+        return $profile;
     }
 
     private function clearCartIfUnchanged(array $submittedLines, string $cartId): void

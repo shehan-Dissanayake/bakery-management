@@ -25,7 +25,7 @@
                 <p class="eyebrow">Your details</p>
                 <h2>Where should we reach you?</h2>
                 <p class="checkout-panel__note">Submitting creates an order only. It is not yet confirmed; the bakery team will review it next.</p>
-                @if ($allAvailable)
+                @if ($customerProfile && $allAvailable)
                     <form class="checkout-form" method="POST" action="{{ route('catalog.checkout.store') }}">
                         @csrf
                         <input type="hidden" name="submission_key" value="{{ $submissionKey }}">
@@ -35,22 +35,21 @@
                             <input type="hidden" name="checkout_lines[{{ $line['variant_id'] }}]"
                                    value="{{ $line['quantity'] }}">
                         @endforeach
-                        <div class="checkout-field">
-                            <label for="customer-name">Name</label>
-                            <input id="customer-name" type="text" name="customer_name" maxlength="150"
-                                   autocomplete="name" value="{{ old('customer_name') }}" required>
-                        </div>
-                        <div class="checkout-field">
-                            <label for="customer-phone">Phone number</label>
-                            <input id="customer-phone" type="tel" name="customer_phone" maxlength="16"
-                                   autocomplete="tel" inputmode="tel" placeholder="+94771234567"
-                                   value="{{ old('customer_phone') }}" required>
-                            <span class="checkout-field__hint">Include your country code, using 7 to 15 digits.</span>
+                        <div class="checkout-customer">
+                            <strong>{{ $customerProfile->name }}</strong>
+                            <span>{{ $customerProfile->phone }}</span>
+                            <a class="store-text-link" href="{{ route('customer.profile') }}">Edit profile <span aria-hidden="true">↗</span></a>
                         </div>
                         <button class="store-button store-button--dark store-button--wide" type="submit">
                             Place order <span aria-hidden="true">↗</span>
                         </button>
                     </form>
+                @elseif (! $customerProfile)
+                    <div class="checkout-account-gate">
+                        <p>Sign in or create a customer account to submit this order. Your cart will be waiting when you return.</p>
+                        <a class="store-button store-button--dark" href="{{ route('customer.login') }}">Sign in <span aria-hidden="true">↗</span></a>
+                        <a class="store-button store-button--outline" href="{{ route('customer.register') }}">Create account <span aria-hidden="true">↗</span></a>
+                    </div>
                 @else
                     <p class="cart-summary__blocked">Remove unavailable items from your cart before placing an order.</p>
                     <a class="store-button store-button--outline" href="{{ route('catalog.cart') }}">Review your cart</a>

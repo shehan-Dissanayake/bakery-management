@@ -98,6 +98,16 @@
     color: var(--home-paper);
 }
 
+.storefront-shopping .store-button--dark,
+.storefront-shopping .store-button--dark:visited {
+    color: var(--home-paper);
+}
+
+.storefront-shopping .store-button--dark:hover,
+.storefront-shopping .store-button--dark:focus-visible {
+    color: var(--home-paper);
+}
+
 .store-button--dark:hover {
     background: var(--home-cherry);
 }
@@ -242,7 +252,9 @@
 
 .storefront-shopping input[type="number"],
 .storefront-shopping input[type="text"],
-.storefront-shopping input[type="tel"] {
+.storefront-shopping input[type="tel"],
+.storefront-shopping input[type="email"],
+.storefront-shopping input[type="password"] {
     min-width: 0;
     min-height: 48px;
     padding: 0.65rem 0.75rem;
@@ -491,6 +503,113 @@
     line-height: 1.5;
 }
 
+.checkout-customer {
+    display: grid;
+    gap: 0.4rem;
+    padding: 1.1rem 1.2rem;
+    border: 1px solid var(--home-line);
+    background: var(--home-paper);
+}
+
+.checkout-customer strong {
+    font-family: var(--home-serif);
+    font-size: 1.2rem;
+    font-weight: 500;
+}
+
+.checkout-customer > span {
+    color: var(--home-muted);
+    font-size: 0.82rem;
+}
+
+.checkout-customer .store-text-link {
+    justify-self: start;
+    margin-top: 0.3rem;
+}
+
+.checkout-account-gate {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 1.5rem;
+}
+
+.checkout-account-gate p {
+    flex-basis: 100%;
+    margin: 0 0 0.5rem;
+    color: var(--home-muted);
+    font-size: 0.84rem;
+    line-height: 1.7;
+}
+
+.account-panel {
+    max-width: 680px;
+    margin: 0 auto;
+    padding: clamp(1.5rem, 5vw, 3rem);
+    border: 1px solid var(--home-line);
+    background: var(--home-paper);
+}
+
+.account-panel .checkout-form {
+    margin-top: 0;
+}
+
+.account-panel__switch {
+    margin: 1.5rem 0 0;
+    color: var(--home-muted);
+    font-size: 0.82rem;
+}
+
+.account-panel__switch a {
+    color: var(--home-espresso);
+    font-weight: 500;
+    text-underline-offset: 3px;
+}
+
+.account-panel__links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 1.5rem;
+}
+
+.customer-order-list {
+    display: grid;
+    max-width: 900px;
+    gap: 1px;
+    margin: 0 auto;
+    border: 1px solid var(--home-line);
+    background: var(--home-line);
+}
+
+.customer-order-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.25rem;
+    padding: 1.5rem;
+    background: var(--home-paper);
+}
+
+.customer-order-card .eyebrow {
+    margin: 0 0 0.4rem;
+}
+
+.customer-order-card h2 {
+    margin: 0;
+    font-family: var(--home-serif);
+    font-size: 1.2rem;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+}
+
+.customer-order-card__status,
+.customer-order-card time {
+    margin: 0;
+    color: var(--home-muted);
+    font-size: 0.8rem;
+}
+
 .checkout-summary__lines {
     display: grid;
     gap: 1rem;
@@ -686,6 +805,12 @@
 
     .checkout-layout {
         grid-template-columns: minmax(0, 1fr);
+    }
+
+    .customer-order-card {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 0.65rem;
     }
 
     .store-footer {
