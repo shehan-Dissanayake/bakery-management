@@ -157,6 +157,47 @@ class CustomerProfilesAndAccountsTest extends TestCase
         $this->assertNull(SriLankanMobilePhone::normalize('+947712345678'));
     }
 
+    public function test_non_customer_session_sees_account_switch_page_and_can_sign_out_to_customer_login(): void
+    {
+        $this->createSchema();
+
+        $this->get(route('customer.login'))
+            ->assertOk()
+            ->assertSee('Good to')
+            ->assertSee(route('customer.login.store'), false);
+
+        $staff = User::query()->forceCreate([
+            'email' => 'counter.staff@bakery.test',
+            'password_hash' => Hash::make('secret1234'),
+            'role' => 'OUTLET_STAFF',
+            'outlet_id' => 1,
+            'is_active' => true,
+        ]);
+
+        $this->actingAs($staff)
+            ->get(route('customer.login'))
+            ->assertOk()
+            ->assertSee('Return to your portal')
+            ->assertSee(route('staff.dashboard'), false)
+            ->assertSee('Sign out and continue to customer login')
+            ->assertSee(route('staff.logout'), false);
+
+        $this->actingAs($staff)
+            ->get(route('customer.profile'))
+            ->assertForbidden();
+
+        $this->actingAs($staff)
+            ->post(route('staff.logout'), ['redirect_to' => 'customer.login'])
+            ->assertRedirect(route('customer.login'));
+
+        $this->assertGuest();
+
+        $this->get(route('customer.login'))
+            ->assertOk()
+            ->assertSee('Good to')
+            ->assertSee(route('customer.login.store'), false);
+    }
+
     private function createSchema(): void
     {
         Schema::create('users', function (Blueprint $table): void {

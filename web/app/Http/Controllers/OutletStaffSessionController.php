@@ -62,6 +62,8 @@ class OutletStaffSessionController extends Controller
         $request->session()->invalidate();
         $request->session()->regenerateToken();
 
-        return redirect()->route('staff.login');
+        $redirectRoute = $request->input('redirect_to') === 'customer.login' ? 'customer.login' : 'staff.login';
+
+        return redirect()->route($redirectRoute);
     }
 }

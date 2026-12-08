@@ -64,6 +64,8 @@ class SupplierSessionController extends Controller
         $request->session()->invalidate();
         $request->session()->regenerateToken();
 
-        return redirect()->route('supplier.login');
+        $redirectRoute = $request->input('redirect_to') === 'customer.login' ? 'customer.login' : 'supplier.login';
+
+        return redirect()->route($redirectRoute);
     }
 }

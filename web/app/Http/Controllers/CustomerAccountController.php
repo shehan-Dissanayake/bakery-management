@@ -96,13 +96,43 @@ class CustomerAccountController extends Controller
 
     public function showLogin(Request $request): View|RedirectResponse
     {
-        $this->assertCustomerOrGuest($request);
+        $user = $request->user();
 
-        if ($request->user() !== null) {
+        if ($user === null) {
+            return view('customer.login', ['cartCount' => array_sum(session('customer_cart', []))]);
+        }
+
+        if ($user->role === 'CUSTOMER' && $user->is_active) {
             return redirect()->route('customer.profile');
         }
 
-        return view('customer.login', ['cartCount' => array_sum(session('customer_cart', []))]);
+        $switchTargets = [
+            'BUSINESS_OWNER' => [
+                'portalUrl' => route('owner.orders'),
+                'logoutUrl' => route('owner.logout'),
+                'roleLabel' => 'Business owner',
+            ],
+            'OUTLET_STAFF' => [
+                'portalUrl' => route('staff.dashboard'),
+                'logoutUrl' => route('staff.logout'),
+                'roleLabel' => 'Outlet staff',
+            ],
+            'SUPPLIER' => [
+                'portalUrl' => route('supplier.offers'),
+                'logoutUrl' => route('supplier.logout'),
+                'roleLabel' => 'Supplier',
+            ],
+        ];
+
+        abort_unless($user->is_active && isset($switchTargets[$user->role]), 403);
+
+        return view('customer.switch-account', [
+            'cartCount' => array_sum(session('customer_cart', [])),
+            'accountName' => $user->name,
+            'roleLabel' => $switchTargets[$user->role]['roleLabel'],
+            'portalUrl' => $switchTargets[$user->role]['portalUrl'],
+            'logoutUrl' => $switchTargets[$user->role]['logoutUrl'],
+        ]);
     }
 
     public function login(Request $request): RedirectResponse
