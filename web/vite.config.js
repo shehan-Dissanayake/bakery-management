@@ -12,6 +12,7 @@ export default defineConfig({
                 'resources/js/storefront-home.js',
                 'resources/css/storefront-shopping.css',
                 'resources/js/storefront-shopping.js',
+                'resources/css/internal-portal.css',
             ],
             refresh: true,
         }),
