@@ -2,10 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Support\AccountAccess;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
 class SupplierSessionController extends Controller
@@ -14,16 +14,7 @@ class SupplierSessionController extends Controller
     {
         $user = Auth::user();
 
-        if (
-            $user !== null
-            && $user->role === 'SUPPLIER'
-            && $user->is_active
-            && $user->supplier_id !== null
-            && DB::table('suppliers')
-                ->where('supplier_id', $user->supplier_id)
-                ->where('is_active', true)
-                ->exists()
-        ) {
+        if (AccountAccess::allows($user, 'SUPPLIER')) {
             return redirect()->route('supplier.offers');
         }
 
@@ -38,13 +29,6 @@ class SupplierSessionController extends Controller
         ]);
         $email = strtolower($data['email']);
 
-        $eligibleSupplierAccount = DB::table('users as u')
-            ->join('suppliers as s', 's.supplier_id', '=', 'u.supplier_id')
-            ->where('u.email', $email)
-            ->where('u.role', 'SUPPLIER')
-            ->where('u.is_active', true)
-            ->where('s.is_active', true)
-            ->exists();
         $credentials = [
             'email' => $email,
             'password' => $data['password'],
@@ -52,7 +36,15 @@ class SupplierSessionController extends Controller
             'is_active' => true,
         ];
 
-        if (! $eligibleSupplierAccount || ! Auth::attempt($credentials)) {
+        if (! Auth::attempt($credentials)) {
+            return back()
+                ->withErrors(['email' => 'The sign-in details are incorrect.'])
+                ->onlyInput('email');
+        }
+
+        if (! AccountAccess::allows(Auth::user(), 'SUPPLIER')) {
+            Auth::logout();
+
             return back()
                 ->withErrors(['email' => 'The sign-in details are incorrect.'])
                 ->onlyInput('email');
@@ -65,6 +57,8 @@ class SupplierSessionController extends Controller
 
     public function destroy(Request $request): RedirectResponse
     {
+        abort_unless($request->user()?->role === 'SUPPLIER', 403);
+
         Auth::logout();
 
         $request->session()->invalidate();

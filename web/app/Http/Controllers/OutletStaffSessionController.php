@@ -2,10 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Support\AccountAccess;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
 class OutletStaffSessionController extends Controller
@@ -14,20 +14,8 @@ class OutletStaffSessionController extends Controller
     {
         $user = Auth::user();
 
-        if (
-            $user !== null
-            && $user->is_active
-            && in_array($user->role, ['BUSINESS_OWNER', 'OUTLET_STAFF'], true)
-            && (
-                $user->role === 'BUSINESS_OWNER'
-                || ($user->outlet_id !== null
-                    && DB::table('outlets')
-                        ->where('outlet_id', $user->outlet_id)
-                        ->where('is_active', true)
-                        ->exists())
-            )
-        ) {
-            return redirect()->route('dine-in.bookings');
+        if (AccountAccess::allows($user, 'OUTLET_STAFF')) {
+            return redirect()->route('staff.dashboard');
         }
 
         return view('staff.login');
@@ -40,13 +28,6 @@ class OutletStaffSessionController extends Controller
             'password' => ['required', 'string', 'max:72'],
         ]);
         $email = strtolower($data['email']);
-        $eligibleStaffAccount = DB::table('users as u')
-            ->join('outlets as o', 'o.outlet_id', '=', 'u.outlet_id')
-            ->where('u.email', $email)
-            ->where('u.role', 'OUTLET_STAFF')
-            ->where('u.is_active', true)
-            ->where('o.is_active', true)
-            ->exists();
         $credentials = [
             'email' => $email,
             'password' => $data['password'],
@@ -54,7 +35,15 @@ class OutletStaffSessionController extends Controller
             'is_active' => true,
         ];
 
-        if (! $eligibleStaffAccount || ! Auth::attempt($credentials)) {
+        if (! Auth::attempt($credentials)) {
+            return back()
+                ->withErrors(['email' => 'The sign-in details are incorrect.'])
+                ->onlyInput('email');
+        }
+
+        if (! AccountAccess::allows(Auth::user(), 'OUTLET_STAFF')) {
+            Auth::logout();
+
             return back()
                 ->withErrors(['email' => 'The sign-in details are incorrect.'])
                 ->onlyInput('email');
@@ -62,7 +51,7 @@ class OutletStaffSessionController extends Controller
 
         $request->session()->regenerate();
 
-        return redirect()->route('dine-in.bookings');
+        return redirect()->route('staff.dashboard');
     }
 
     public function destroy(Request $request): RedirectResponse

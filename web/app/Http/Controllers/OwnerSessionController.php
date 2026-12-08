@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Support\AccountAccess;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -14,7 +15,7 @@ class OwnerSessionController extends Controller
 {
     public function create(): View|RedirectResponse
     {
-        if (Auth::check()) {
+        if (AccountAccess::allows(Auth::user(), 'BUSINESS_OWNER')) {
             return redirect()->route('owner.orders');
         }
 
@@ -33,6 +34,14 @@ class OwnerSessionController extends Controller
         $credentials['is_active'] = true;
 
         if (! Auth::attempt($credentials)) {
+            return back()
+                ->withErrors(['email' => 'The sign-in details are incorrect.'])
+                ->onlyInput('email');
+        }
+
+        if (! AccountAccess::allows(Auth::user(), 'BUSINESS_OWNER')) {
+            Auth::logout();
+
             return back()
                 ->withErrors(['email' => 'The sign-in details are incorrect.'])
                 ->onlyInput('email');
@@ -1192,6 +1201,8 @@ class OwnerSessionController extends Controller
 
     public function destroy(Request $request): RedirectResponse
     {
+        abort_unless($request->user()?->role === 'BUSINESS_OWNER', 403);
+
         Auth::logout();
 
         $request->session()->invalidate();

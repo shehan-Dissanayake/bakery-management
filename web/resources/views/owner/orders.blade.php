@@ -9,6 +9,7 @@
     <main>
         <h1>Customer orders</h1>
 
+        <p><a href="{{ route('owner.users') }}">Staff and supplier accounts</a></p>
         <p><a href="{{ route('owner.catalog') }}">Catalog management</a></p>
         <p><a href="{{ route('owner.inventory') }}">Outlet inventory</a></p>
         <p><a href="{{ route('owner.dining-tables') }}">Dining table management</a></p>

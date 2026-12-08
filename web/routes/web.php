@@ -4,12 +4,14 @@ use App\Http\Controllers\CatalogController;
 use App\Http\Controllers\CustomerAccountController;
 use App\Http\Controllers\CustomerCartController;
 use App\Http\Controllers\DineInBookingController;
+use App\Http\Controllers\OutletStaffController;
 use App\Http\Controllers\OutletStaffSessionController;
 use App\Http\Controllers\OwnerCatalogController;
 use App\Http\Controllers\OwnerDiningTableController;
 use App\Http\Controllers\OwnerInventoryController;
 use App\Http\Controllers\OwnerPosSaleImportController;
 use App\Http\Controllers\OwnerSessionController;
+use App\Http\Controllers\OwnerUserManagementController;
 use App\Http\Controllers\StorefrontHomeController;
 use App\Http\Controllers\SupplierOfferController;
 use App\Http\Controllers\SupplierSessionController;
@@ -56,7 +58,7 @@ Route::post('/catalog/cart/{variant_id}/remove', [CustomerCartController::class,
 Route::post('/catalog/checkout', [CustomerCartController::class, 'checkout'])
     ->name('catalog.checkout.store');
 
-Route::middleware('auth')->group(function () {
+Route::middleware(['auth', 'account.access:CUSTOMER'])->group(function () {
     Route::get('/customer/profile', [CustomerAccountController::class, 'profile'])
         ->name('customer.profile');
 
@@ -91,9 +93,19 @@ Route::post('/staff/login', [OutletStaffSessionController::class, 'store'])
     ->middleware('throttle:5,1')
     ->name('staff.login.store');
 
-Route::middleware('auth')->group(function () {
+Route::middleware(['auth', 'account.access:BUSINESS_OWNER'])->group(function () {
     Route::get('/owner/orders', [OwnerSessionController::class, 'orders'])
         ->name('owner.orders');
+
+    Route::get('/owner/users', [OwnerUserManagementController::class, 'index'])
+        ->name('owner.users');
+
+    Route::post('/owner/users', [OwnerUserManagementController::class, 'store'])
+        ->name('owner.users.store');
+
+    Route::post('/owner/users/{user_id}/status', [OwnerUserManagementController::class, 'updateStatus'])
+        ->whereNumber('user_id')
+        ->name('owner.users.status');
 
     Route::get('/owner/inventory', [OwnerInventoryController::class, 'index'])
         ->name('owner.inventory');
@@ -128,25 +140,6 @@ Route::middleware('auth')->group(function () {
     Route::post('/owner/dining-tables/{dining_table_id}/active', [OwnerDiningTableController::class, 'updateStatus'])
         ->name('owner.dining-tables.active');
 
-    Route::get('/dine-in/bookings', [DineInBookingController::class, 'index'])
-        ->name('dine-in.bookings');
-
-    Route::post('/dine-in/bookings', [DineInBookingController::class, 'store'])
-        ->name('dine-in.bookings.store');
-
-    Route::post('/dine-in/bookings/customer-lookup', [DineInBookingController::class, 'lookupCustomer'])
-        ->middleware('throttle:30,1')
-        ->name('dine-in.bookings.customer-lookup');
-
-    Route::post('/dine-in/bookings/{booking_id}/seat', [DineInBookingController::class, 'seatWaiting'])
-        ->name('dine-in.bookings.seat');
-
-    Route::post('/dine-in/bookings/{booking_id}/cancel', [DineInBookingController::class, 'cancelWaiting'])
-        ->name('dine-in.bookings.cancel');
-
-    Route::post('/dine-in/bookings/{booking_id}/complete', [DineInBookingController::class, 'completeVisit'])
-        ->name('dine-in.bookings.complete');
-
     Route::get('/owner/orders/{order_reference}', [OwnerSessionController::class, 'orderDetails'])
         ->name('owner.orders.show');
 
@@ -165,24 +158,61 @@ Route::middleware('auth')->group(function () {
     Route::post('/owner/orders/{order_reference}/cancel', [OwnerSessionController::class, 'cancelOrder'])
         ->name('owner.orders.cancel');
 
-    Route::post('/owner/logout', [OwnerSessionController::class, 'destroy'])
-        ->name('owner.logout');
+});
 
+Route::post('/owner/logout', [OwnerSessionController::class, 'destroy'])
+    ->middleware('auth')
+    ->name('owner.logout');
+
+Route::middleware(['auth', 'account.access:BUSINESS_OWNER,OUTLET_STAFF'])->group(function () {
+    Route::get('/dine-in/bookings', [DineInBookingController::class, 'index'])
+        ->name('dine-in.bookings');
+
+    Route::post('/dine-in/bookings', [DineInBookingController::class, 'store'])
+        ->name('dine-in.bookings.store');
+
+    Route::post('/dine-in/bookings/customer-lookup', [DineInBookingController::class, 'lookupCustomer'])
+        ->middleware('throttle:30,1')
+        ->name('dine-in.bookings.customer-lookup');
+
+    Route::post('/dine-in/bookings/{booking_id}/seat', [DineInBookingController::class, 'seatWaiting'])
+        ->name('dine-in.bookings.seat');
+
+    Route::post('/dine-in/bookings/{booking_id}/cancel', [DineInBookingController::class, 'cancelWaiting'])
+        ->name('dine-in.bookings.cancel');
+
+    Route::post('/dine-in/bookings/{booking_id}/complete', [DineInBookingController::class, 'completeVisit'])
+        ->name('dine-in.bookings.complete');
+});
+
+Route::middleware(['auth', 'account.access:SUPPLIER'])->group(function () {
     Route::get('/supplier/offers', [SupplierOfferController::class, 'index'])
         ->name('supplier.offers');
 
     Route::post('/supplier/offers', [SupplierOfferController::class, 'store'])
         ->name('supplier.offers.store');
 
-    Route::post('/supplier/logout', [SupplierSessionController::class, 'destroy'])
-        ->name('supplier.logout');
-
-    Route::post('/staff/logout', [OutletStaffSessionController::class, 'destroy'])
-        ->name('staff.logout');
 });
 
+Route::post('/supplier/logout', [SupplierSessionController::class, 'destroy'])
+    ->middleware('auth')
+    ->name('supplier.logout');
+
+Route::middleware(['auth', 'account.access:OUTLET_STAFF'])->group(function () {
+    Route::get('/staff/dashboard', [OutletStaffController::class, 'dashboard'])
+        ->name('staff.dashboard');
+
+    Route::get('/staff/inventory', [OutletStaffController::class, 'inventory'])
+        ->name('staff.inventory');
+
+});
+
+Route::post('/staff/logout', [OutletStaffSessionController::class, 'destroy'])
+    ->middleware('auth')
+    ->name('staff.logout');
+
 if (app()->environment('local', 'testing')) {
-    Route::middleware('auth')->group(function () {
+    Route::middleware(['auth', 'account.access:BUSINESS_OWNER'])->group(function () {
         Route::get('/owner/pos-sales/import', [OwnerPosSaleImportController::class, 'create'])
             ->name('owner.pos-sales-import.create');
 

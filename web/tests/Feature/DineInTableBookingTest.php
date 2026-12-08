@@ -35,7 +35,7 @@ class DineInTableBookingTest extends TestCase
         $this->post(route('staff.login.store'), [
             'email' => $firstStaff->email,
             'password' => 'test-password-123',
-        ])->assertRedirect(route('dine-in.bookings'));
+        ])->assertRedirect(route('staff.dashboard'));
         $this->post(route('staff.login.store'), [
             'email' => $inactiveStaff->email,
             'password' => 'test-password-123',
@@ -350,6 +350,52 @@ class DineInTableBookingTest extends TestCase
         $this->assertSame(1, DB::table('customer_profiles')->count());
     }
 
+    public function test_owner_created_staff_can_sign_in_and_complete_the_walk_in_booking_flow(): void
+    {
+        $this->createSchema();
+        $outletId = $this->createOutlet('Central Outlet');
+        $owner = $this->createUser('BUSINESS_OWNER');
+
+        $this->actingAs($owner)
+            ->post(route('owner.users.store'), [
+                'account_type' => 'OUTLET_STAFF',
+                'email' => 'walkin.staff@example.test',
+                'outlet_id' => $outletId,
+                'password' => 'walkin-staff-password',
+                'password_confirmation' => 'walkin-staff-password',
+            ])
+            ->assertRedirect(route('owner.users'));
+
+        $this->post(route('staff.login.store'), [
+            'email' => 'walkin.staff@example.test',
+            'password' => 'walkin-staff-password',
+        ])->assertRedirect(route('staff.dashboard'));
+
+        $this->get(route('staff.dashboard'))
+            ->assertOk()
+            ->assertSee('Central Outlet staff dashboard')
+            ->assertSee(route('dine-in.bookings'), false)
+            ->assertSee(route('staff.inventory'), false);
+
+        $this->post(route('dine-in.bookings.customer-lookup'), [
+            'phone' => '0771234567',
+            'party_size' => 2,
+        ])->assertRedirect(route('dine-in.bookings', ['outlet_id' => $outletId, 'party_size' => 2]))
+            ->assertSessionHas('status', 'No profile matches that number. Create a walk-in profile to continue.');
+
+        $this->post(route('dine-in.bookings.store'), [
+            'customer_lookup_phone' => '+94771234567',
+            'new_customer_name' => 'Walk-in Demo',
+            'new_customer_phone' => '0771234567',
+            'party_size' => 2,
+            'mode' => 'wait',
+        ])->assertRedirect(route('dine-in.bookings', ['outlet_id' => $outletId]));
+
+        $this->assertSame('Walk-in Demo', DB::table('customer_profiles')->value('name'));
+        $this->assertSame('WAITING', DB::table('dine_in_bookings')->value('status'));
+        $this->assertSame($outletId, (int) DB::table('dine_in_bookings')->value('outlet_id'));
+    }
+
     private function createSchema(): void
     {
         Schema::create('outlets', function (Blueprint $table): void {
@@ -366,6 +412,13 @@ class DineInTableBookingTest extends TestCase
             $table->string('role');
             $table->unsignedBigInteger('supplier_id')->nullable();
             $table->unsignedBigInteger('outlet_id')->nullable();
+            $table->boolean('is_active')->default(true);
+        });
+
+        Schema::create('suppliers', function (Blueprint $table): void {
+            $table->bigIncrements('supplier_id');
+            $table->string('name', 150);
+            $table->string('contact_phone', 32)->nullable();
             $table->boolean('is_active')->default(true);
         });
 

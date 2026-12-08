@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Queries\CurrentCatalogVariants;
+use App\Support\AccountAccess;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -87,13 +88,7 @@ class SupplierOfferController extends Controller
     private function activeSupplier(Request $request): object
     {
         $user = $request->user();
-        abort_unless(
-            $user !== null
-                && $user->role === 'SUPPLIER'
-                && $user->is_active
-                && $user->supplier_id !== null,
-            403,
-        );
+        abort_unless(AccountAccess::allows($user, 'SUPPLIER'), 403);
 
         $supplier = DB::table('suppliers')
             ->where('supplier_id', $user->supplier_id)

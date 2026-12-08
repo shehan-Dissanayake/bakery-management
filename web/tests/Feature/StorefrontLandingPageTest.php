@@ -39,7 +39,10 @@ class StorefrontLandingPageTest extends TestCase
             ->assertDontSee('Inactive Loaf')
             ->assertSee('href="'.route('catalog.index').'"', false)
             ->assertSee('href="'.route('catalog.cart').'"', false)
-            ->assertSee('href="'.route('staff.login').'"', false)
+            ->assertSee('href="'.route('customer.login').'"', false)
+            ->assertDontSee('href="'.route('staff.login').'"', false)
+            ->assertDontSee('href="'.route('supplier.login').'"', false)
+            ->assertDontSee('href="'.route('login').'"', false)
             ->assertSee('id="dine-with-us"', false);
 
         $this->assertSame(
@@ -58,6 +61,20 @@ class StorefrontLandingPageTest extends TestCase
             ->assertSee('Visit the menu')
             ->assertDontSee('Plain Bun')
             ->assertSee('href="'.route('catalog.index').'"', false);
+    }
+
+    public function test_shared_storefront_navigation_keeps_customer_access_and_hides_internal_logins(): void
+    {
+        $this->createCatalogSchema();
+
+        $this->get(route('catalog.index'))
+            ->assertOk()
+            ->assertSee('href="'.route('customer.login').'"', false)
+            ->assertSee('href="'.route('catalog.index').'"', false)
+            ->assertSee('href="'.route('catalog.cart').'"', false)
+            ->assertDontSee('href="'.route('staff.login').'"', false)
+            ->assertDontSee('href="'.route('supplier.login').'"', false)
+            ->assertDontSee('href="'.route('login').'"', false);
     }
 
     private function createCatalogSchema(): void
