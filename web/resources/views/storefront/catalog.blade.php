@@ -1,71 +1,35 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Bakery catalog</title>
-</head>
-<body>
-    <main>
-        <h1>Bakery catalog</h1>
+@extends('layouts.storefront', ['title' => 'The menu'])
 
-        <p><a href="{{ route('catalog.cart') }}">View cart ({{ $cartCount }})</a></p>
+@section('content')
+    <section class="store-intro reveal" aria-labelledby="menu-title">
+        <p class="eyebrow"><span class="eyebrow-number">01</span> A good place to begin</p>
+        <div class="store-intro__row">
+            <div>
+                <h1 id="menu-title">On the <em>menu.</em></h1>
+                <p class="store-intro__copy">The current bakery selection, in the sizes and prices available today.</p>
+            </div>
+            <a class="store-text-link" href="{{ route('catalog.cart') }}">
+                View your cart <span class="cart-count">{{ $cartCount }}</span>
+            </a>
+        </div>
+    </section>
 
-        @if (session('status'))
-            <p role="status">{{ session('status') }}</p>
-        @endif
+    @if ($items->isEmpty())
+        <section class="store-empty reveal">
+            <span class="store-empty__mark" aria-hidden="true">✳</span>
+            <h2>The next good thing is on its way.</h2>
+            <p>There aren’t any priced items to show just yet. Check back soon.</p>
+            <a class="store-button store-button--outline" href="{{ route('storefront.home') }}">Back to the bakery</a>
+        </section>
+    @else
+        <section class="product-grid" aria-label="Available bakery products">
+            @foreach ($items as $item)
+                <x-storefront.product-card :item="$item" :index="$loop->index" />
+            @endforeach
+        </section>
 
-        @if (session('order_reference'))
-            <p role="status">
-                Order submitted. Your reference is
-                <strong>{{ session('order_reference') }}</strong>.
-            </p>
-        @endif
-
-        @if ($errors->any())
-            <ul role="alert">
-                @foreach ($errors->all() as $error)
-                    <li>{{ $error }}</li>
-                @endforeach
-            </ul>
-        @endif
-
-        @if ($items->isEmpty())
-            <p>No products are available to browse yet.</p>
-        @else
-            <ul>
-                @foreach ($items as $item)
-                    <li>
-                        <p>
-                            {{ $item->name }}
-                            —
-                            {{ $item->formatted_weight }} g
-                            —
-                            Rs. {{ $item->unit_price }}
-                        </p>
-
-                        <form method="POST" action="{{ route('catalog.cart.add') }}">
-                            @csrf
-
-                            <input type="hidden" name="variant_id"
-                                   value="{{ $item->variant_id }}">
-
-                            <p>
-                                <label>
-                                    Quantity to add
-                                    <input type="number" name="quantity" min="1"
-                                           max="100" value="1" required>
-                                </label>
-                            </p>
-
-                            <button type="submit">Add to cart</button>
-                        </form>
-                    </li>
-                @endforeach
-            </ul>
-
+        <nav class="store-pagination" aria-label="Catalog pages">
             {{ $items->links() }}
-        @endif
-    </main>
-</body>
-</html>
+        </nav>
+    @endif
+@endsection

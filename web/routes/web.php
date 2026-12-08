@@ -23,6 +23,12 @@ Route::get('/catalog', [CatalogController::class, 'index'])
 Route::get('/catalog/cart', [CustomerCartController::class, 'show'])
     ->name('catalog.cart');
 
+Route::get('/catalog/checkout', [CustomerCartController::class, 'showCheckout'])
+    ->name('catalog.checkout');
+
+Route::get('/catalog/order-confirmation', [CustomerCartController::class, 'confirmation'])
+    ->name('catalog.confirmation');
+
 Route::post('/catalog/cart', [CustomerCartController::class, 'add'])
     ->name('catalog.cart.add');
 

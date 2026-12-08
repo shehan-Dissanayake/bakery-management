@@ -55,6 +55,31 @@ class CustomerCartController extends Controller
 
     public function show(): View
     {
+        return view('storefront.cart', $this->cartViewData());
+    }
+
+    public function showCheckout(): View
+    {
+        return view('storefront.checkout', $this->cartViewData());
+    }
+
+    public function confirmation(): View|RedirectResponse
+    {
+        $reference = session('order_reference');
+
+        if (! is_string($reference) || $reference === '') {
+            return redirect()->route('catalog.index');
+        }
+
+        return view('storefront.confirmation', [
+            'orderReference' => $reference,
+            'orderStatus' => session('order_status', 'SUBMITTED'),
+            'cartCount' => array_sum(session(self::CART_KEY, [])),
+        ]);
+    }
+
+    private function cartViewData(): array
+    {
         $cart = $this->cartContents();
         $lines = $this->cartDetails($cart);
         $allAvailable = $lines !== [] && collect($lines)->every(fn ($line) => $line['available']);
@@ -77,14 +102,15 @@ class CustomerCartController extends Controller
             session()->put(self::CART_ID_KEY, $cartId);
         }
 
-        return view('storefront.cart', [
+        return [
             'lines' => $lines,
             'cartTotal' => $this->formatCents($this->cartTotalCents($lines)),
             'allAvailable' => $allAvailable,
             'reviewToken' => $reviewToken,
             'submissionKey' => $submissionKey,
             'cartId' => $cartId,
-        ]);
+            'cartCount' => array_sum($cart),
+        ];
     }
 
     public function update(Request $request, string $variant_id): RedirectResponse
@@ -213,6 +239,7 @@ class CustomerCartController extends Controller
                 return [
                     'status' => 'created',
                     'order_reference' => $reference,
+                    'order_status' => 'SUBMITTED',
                 ];
             });
         } catch (UniqueConstraintViolationException $exception) {
@@ -244,8 +271,11 @@ class CustomerCartController extends Controller
         $this->clearCartIfUnchanged($submittedLines, $data['cart_id']);
 
         return redirect()
-            ->route('catalog.index')
-            ->with('order_reference', $result['order_reference']);
+            ->route('catalog.confirmation')
+            ->with([
+                'order_reference' => $result['order_reference'],
+                'order_status' => $result['order_status'],
+            ]);
     }
 
     private function cartContents(): array
@@ -428,6 +458,7 @@ class CustomerCartController extends Controller
                 'order_reference',
                 'customer_name',
                 'customer_phone',
+                'status',
             ]);
     }
 
@@ -454,8 +485,11 @@ class CustomerCartController extends Controller
         $this->clearCartIfUnchanged($submittedLines, $data['cart_id']);
 
         return redirect()
-            ->route('catalog.index')
-            ->with('order_reference', $order->order_reference);
+            ->route('catalog.confirmation')
+            ->with([
+                'order_reference' => $order->order_reference,
+                'order_status' => $order->status,
+            ]);
     }
 
     private function clearCartIfUnchanged(array $submittedLines, string $cartId): void
