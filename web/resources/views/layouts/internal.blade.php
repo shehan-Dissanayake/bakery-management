@@ -51,6 +51,10 @@
                        href="{{ route('dine-in.bookings') }}" @if (request()->routeIs('dine-in.bookings')) aria-current="page" @endif>
                         Bookings
                     </a>
+                    <a @class(['portal-nav__link', 'is-active' => request()->routeIs('walk-in.*')])
+                       href="{{ route('walk-in.checkout') }}" @if (request()->routeIs('walk-in.*')) aria-current="page" @endif>
+                        Walk-in checkout
+                    </a>
                 </nav>
                 <form class="portal-header__signout portal-header__signout--desktop" method="POST" action="{{ route('owner.logout') }}">
                     @csrf
@@ -65,6 +69,7 @@
                         <a href="{{ route('owner.inventory') }}">Inventory</a>
                         <a href="{{ route('owner.dining-tables') }}">Dining tables</a>
                         <a href="{{ route('dine-in.bookings') }}">Bookings</a>
+                        <a href="{{ route('walk-in.checkout') }}">Walk-in checkout</a>
                         <form method="POST" action="{{ route('owner.logout') }}">
                             @csrf
                             <button class="portal-button portal-button--quiet" type="submit">Sign out</button>
@@ -85,6 +90,10 @@
                        href="{{ route('staff.inventory') }}" @if (request()->routeIs('staff.inventory')) aria-current="page" @endif>
                         Inventory
                     </a>
+                    <a @class(['portal-nav__link', 'is-active' => request()->routeIs('walk-in.*')])
+                       href="{{ route('walk-in.checkout') }}" @if (request()->routeIs('walk-in.*')) aria-current="page" @endif>
+                        Walk-in checkout
+                    </a>
                 </nav>
                 <form class="portal-header__signout portal-header__signout--desktop" method="POST" action="{{ route('staff.logout') }}">
                     @csrf
@@ -96,6 +105,7 @@
                         <a href="{{ route('staff.dashboard') }}">Dashboard</a>
                         <a href="{{ route('dine-in.bookings') }}">Bookings</a>
                         <a href="{{ route('staff.inventory') }}">Inventory</a>
+                        <a href="{{ route('walk-in.checkout') }}">Walk-in checkout</a>
                         <form method="POST" action="{{ route('staff.logout') }}">
                             @csrf
                             <button class="portal-button portal-button--quiet" type="submit">Sign out</button>

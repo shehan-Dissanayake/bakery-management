@@ -88,6 +88,7 @@
                                                 @if ($table->current_booking_id !== null)
                                                     <span class="portal-status portal-status--occupied">Occupied</span>
                                                     <span> {{ $table->current_party_name }} · {{ $table->current_party_size }} guests</span>
+                                                    <a class="portal-link" href="{{ route('walk-in.checkout', ['booking_id' => $table->current_booking_id]) }}">Continue to checkout</a>
                                                     <form class="portal-form__actions" method="POST" action="{{ route('dine-in.bookings.complete', ['booking_id' => $table->current_booking_id]) }}">
                                                         @csrf
                                                         <input type="hidden" name="outlet_id" value="{{ $selectedOutletId }}">
@@ -109,13 +110,13 @@
                     <div class="portal-panel__heading">
                         <div>
                             <h2 id="availability-title">Table availability</h2>
-                            <p>Find free tables that fit the party size before seating a walk-in.</p>
+                            <p>Find free tables that fit the number of guests before seating a walk-in customer.</p>
                         </div>
                     </div>
                     <form class="portal-form portal-form--grid" method="GET" action="{{ route('dine-in.bookings') }}">
                         <input type="hidden" name="outlet_id" value="{{ $selectedOutletId }}">
                         <div class="portal-field">
-                            <label for="availability_party_size">Party size</label>
+                            <label for="availability_party_size">Number of guests</label>
                             <input id="availability_party_size" name="party_size" type="number"
                                    min="1" max="65535" value="{{ $partySize ?? '' }}" required>
                         </div>
@@ -127,7 +128,7 @@
                     @if ($partySize !== null)
                         <div class="portal-callout portal-space-top {{ $availableTables->isEmpty() ? 'portal-callout--warning' : 'portal-callout--success' }}">
                             @if ($availableTables->isEmpty())
-                                No free table currently fits a party of {{ $partySize }}. Add the party to the waiting list.
+                                No free table currently fits {{ $partySize }} guests. Add the customer to the waiting list.
                             @else
                                 <strong>Available for {{ $partySize }} guests:</strong>
                                 @foreach ($availableTables as $table)
@@ -141,8 +142,8 @@
                 <section class="portal-panel" aria-labelledby="walkin-title">
                     <div class="portal-panel__heading">
                         <div>
-                            <h2 id="walkin-title">Walk-in party</h2>
-                            <p>Seat a party at a free table or add it to the waiting list.</p>
+                            <h2 id="walkin-title">Walk-in customer</h2>
+                            <p>Seat a walk-in customer at a free table or add them to the waiting list.</p>
                         </div>
                     </div>
 
@@ -153,12 +154,12 @@
                                 <h3>Seat walk-in now</h3>
                                 <input type="hidden" name="outlet_id" value="{{ $selectedOutletId }}">
                                 <div class="portal-field">
-                                    <label for="party_name">Customer or party name</label>
+                                    <label for="party_name">Customer name</label>
                                     <input id="party_name" name="party_name" maxlength="150"
                                            value="{{ old('party_name') }}" required>
                                 </div>
                                 <div class="portal-field">
-                                    <label for="party_size">Party size</label>
+                                    <label for="party_size">Number of guests</label>
                                     <input id="party_size" name="party_size" type="number" min="1" max="65535"
                                            value="{{ old('party_size', $partySize ?? '') }}" required>
                                 </div>
@@ -173,9 +174,9 @@
                                             @endforeach
                                         </select>
                                     </div>
-                                    <button class="portal-button" type="submit" name="mode" value="seat">Confirm walk-in and seat</button>
+                                    <button class="portal-button" type="submit" name="mode" value="seat">Seat walk-in customer</button>
                                 @else
-                                    <p class="portal-callout portal-callout--warning">Check table availability for this party size before seating.</p>
+                                    <p class="portal-callout portal-callout--warning">Check table availability for this number of guests before seating.</p>
                                 @endif
                             </form>
 
@@ -184,16 +185,16 @@
                                 <h3>Add to waiting list</h3>
                                 <input type="hidden" name="outlet_id" value="{{ $selectedOutletId }}">
                                 <div class="portal-field">
-                                    <label for="waiting_party_name">Customer or party name</label>
+                                    <label for="waiting_party_name">Customer name</label>
                                     <input id="waiting_party_name" name="party_name" maxlength="150"
                                            value="{{ old('party_name') }}" required>
                                 </div>
                                 <div class="portal-field">
-                                    <label for="waiting_party_size">Party size</label>
+                                    <label for="waiting_party_size">Number of guests</label>
                                     <input id="waiting_party_size" name="party_size" type="number" min="1" max="65535"
                                            value="{{ old('party_size', $partySize ?? '') }}" required>
                                 </div>
-                                <button class="portal-button portal-button--quiet" type="submit" name="mode" value="wait">Add party to waiting list</button>
+                                <button class="portal-button portal-button--quiet" type="submit" name="mode" value="wait">Add customer to waiting list</button>
                             </form>
                         </div>
                     @else
@@ -252,7 +253,7 @@
                                         </div>
                                     @endif
                                     <div class="portal-field">
-                                        <label for="staff_party_size_seat">Party size</label>
+                                        <label for="staff_party_size_seat">Number of guests</label>
                                         <input id="staff_party_size_seat" name="party_size" type="number" min="1" max="65535"
                                                value="{{ old('party_size', $partySize ?? '') }}" required>
                                     </div>
@@ -267,12 +268,12 @@
                                         </select>
                                     </div>
                                     <div class="portal-form__actions portal-field--wide">
-                                        <button class="portal-button" type="submit" name="mode" value="seat">Confirm walk-in and seat</button>
+                                        <button class="portal-button" type="submit" name="mode" value="seat">Seat walk-in customer</button>
                                     </div>
                                 </form>
                             @else
                                 <p class="portal-callout portal-space-top portal-callout--warning">
-                                    Check table availability for this party size before seating.
+                                    Check table availability for this number of guests before seating.
                                 </p>
                             @endif
 
@@ -304,11 +305,11 @@
                                         </div>
                                     @endif
                                     <div class="portal-field">
-                                        <label for="staff_party_size_wait">Party size</label>
+                                        <label for="staff_party_size_wait">Number of guests</label>
                                         <input id="staff_party_size_wait" name="party_size" type="number" min="1" max="65535"
                                                value="{{ old('party_size', $partySize ?? '') }}" required>
                                     </div>
-                                    <button class="portal-button portal-button--quiet" type="submit" name="mode" value="wait">Add party to waiting list</button>
+                                    <button class="portal-button portal-button--quiet" type="submit" name="mode" value="wait">Add customer to waiting list</button>
                                 </form>
                             </div>
                         @endif
@@ -321,7 +322,7 @@
                     <div class="portal-panel__heading">
                         <div>
                             <h2 id="waiting-title">Waiting list</h2>
-                            <p>Seat a waiting party only when a suitable table is free.</p>
+                            <p>Seat a waiting customer only when a suitable table is free.</p>
                         </div>
                     </div>
                     @if ($waitingBookings->isEmpty())
@@ -334,8 +335,8 @@
                             <table class="portal-table">
                                 <thead>
                                     <tr>
-                                        <th scope="col">Party</th>
-                                        <th scope="col">Size</th>
+                                        <th scope="col">Customer</th>
+                                        <th scope="col">Guests</th>
                                         <th scope="col">Added</th>
                                         <th scope="col">Actions</th>
                                     </tr>
@@ -360,7 +361,7 @@
                                                                 </option>
                                                             @endforeach
                                                         </select>
-                                                        <button class="portal-button portal-button--success" type="submit">Seat waiting party</button>
+                                                        <button class="portal-button portal-button--success" type="submit">Seat waiting customer</button>
                                                     </form>
                                                 @else
                                                     <p>No free table currently fits.</p>
@@ -368,7 +369,7 @@
                                                 <form method="POST" action="{{ route('dine-in.bookings.cancel', ['booking_id' => $booking->booking_id]) }}">
                                                     @csrf
                                                     <input type="hidden" name="outlet_id" value="{{ $selectedOutletId }}">
-                                                    <button class="portal-button portal-button--danger" type="submit">Cancel waiting party</button>
+                                                    <button class="portal-button portal-button--danger" type="submit">Cancel waiting customer</button>
                                                 </form>
                                             </td>
                                         </tr>

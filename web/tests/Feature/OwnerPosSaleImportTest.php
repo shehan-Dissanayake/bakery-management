@@ -340,6 +340,261 @@ class OwnerPosSaleImportTest extends TestCase
         }
     }
 
+    public function test_walk_in_takeaway_records_current_prices_and_duplicate_retry_does_not_deduct_twice(): void
+    {
+        $fixture = $this->saleFixture();
+        $this->actingAs($this->owner());
+        $this->post(route('walk-in.checkout.lookup'), [
+            'outlet_id' => $fixture['outlet_id'],
+            'phone' => '0771234567',
+        ])->assertRedirect(route('walk-in.checkout', ['outlet_id' => $fixture['outlet_id']]));
+
+        $this->get(route('walk-in.checkout', ['outlet_id' => $fixture['outlet_id']]))
+            ->assertOk()
+            ->assertSee('Plain Bun')
+            ->assertSee('Rs. 60.00')
+            ->assertSee('Takeaway');
+
+        $reviewResponse = $this->post(route('walk-in.checkout.review.store'), [
+            'outlet_id' => $fixture['outlet_id'],
+            'order_type' => 'TAKEAWAY',
+            'new_customer_name' => 'Walk-in Customer',
+            'lines' => [
+                ['variant_id' => $fixture['variant_id'], 'quantity' => 2],
+            ],
+        ]);
+        $reviewResponse->assertRedirect();
+        $reviewUrl = $reviewResponse->headers->get('Location');
+        $token = basename((string) parse_url($reviewUrl, PHP_URL_PATH));
+
+        $this->get($reviewUrl)
+            ->assertOk()
+            ->assertSee('Rs. 120.00')
+            ->assertSee('Server-calculated sale total');
+
+        $completeUrl = route('walk-in.checkout.complete', ['token' => $token]);
+        $this->post($completeUrl)
+            ->assertRedirect(route('walk-in.sales.show', ['sale_id' => 1]));
+
+        $sale = DB::table('pos_sales')->first();
+        $profile = DB::table('customer_profiles')->first();
+        $this->assertSame('WALKIN-'.$token, $sale->pos_transaction_ref);
+        $this->assertSame((int) $profile->customer_profile_id, (int) $sale->customer_profile_id);
+        $this->assertSame('+94771234567', $profile->normalized_phone);
+        $this->assertNull($sale->dine_in_booking_id);
+        $this->assertEquals(60.00, (float) DB::table('pos_sale_lines')->value('actual_unit_price'));
+        $this->assertSame(3, (int) DB::table('stock_batches')->value('quantity_remaining'));
+        $this->assertSame(1, DB::table('stock_movements')->count());
+
+        $this->from($reviewUrl)->post($completeUrl)
+            ->assertRedirect(route('walk-in.sales.show', ['sale_id' => 1]));
+        $this->assertSame(1, DB::table('pos_sales')->count());
+        $this->assertSame(1, DB::table('stock_movements')->count());
+        $this->assertSame(3, (int) DB::table('stock_batches')->value('quantity_remaining'));
+        $this->get(route('walk-in.sales.show', ['sale_id' => 1]))
+            ->assertOk()
+            ->assertSee('SALE-00001')
+            ->assertSee('Sale recorded successfully.')
+            ->assertSee('Rs. 120.00');
+    }
+
+    public function test_dine_in_checkout_keeps_table_occupied_until_explicit_visit_completion(): void
+    {
+        $fixture = $this->saleFixture();
+        $this->actingAs($this->owner());
+        $this->post(route('walk-in.checkout.lookup'), [
+            'outlet_id' => $fixture['outlet_id'],
+            'phone' => '0771234567',
+        ]);
+        $reviewResponse = $this->post(route('walk-in.checkout.review.store'), [
+            'outlet_id' => $fixture['outlet_id'],
+            'order_type' => 'DINE_IN',
+            'party_size' => 2,
+            'dining_table_id' => $fixture['dining_table_id'],
+            'new_customer_name' => 'Dine-in Customer',
+            'lines' => [
+                ['variant_id' => $fixture['variant_id'], 'quantity' => 1],
+            ],
+        ]);
+        $reviewUrl = $reviewResponse->headers->get('Location');
+        $token = basename((string) parse_url($reviewUrl, PHP_URL_PATH));
+
+        $this->post(route('walk-in.checkout.complete', ['token' => $token]))
+            ->assertRedirect(route('walk-in.sales.show', ['sale_id' => 1]));
+
+        $sale = DB::table('pos_sales')->first();
+        $booking = DB::table('dine_in_bookings')->where('booking_id', $sale->dine_in_booking_id)->first();
+        $this->assertSame((int) $fixture['dining_table_id'], (int) $booking->dining_table_id);
+        $this->assertSame('SEATED', $booking->status);
+        $this->assertSame(1, DB::table('dine_in_bookings')->where('status', 'SEATED')->count());
+
+        $this->post(route('dine-in.bookings.complete', ['booking_id' => $booking->booking_id]), [
+            'outlet_id' => $fixture['outlet_id'],
+        ])->assertRedirect(route('dine-in.bookings', ['outlet_id' => $fixture['outlet_id']]));
+
+        $this->assertSame('COMPLETED', DB::table('dine_in_bookings')->where('booking_id', $booking->booking_id)->value('status'));
+        $this->assertSame(0, DB::table('dine_in_bookings')->where('status', 'SEATED')->count());
+    }
+
+    public function test_waitlisted_customer_can_be_seated_and_resume_dine_in_checkout(): void
+    {
+        $fixture = $this->saleFixture();
+        $owner = $this->owner();
+        $occupiedBookingId = DB::table('dine_in_bookings')->insertGetId([
+            'outlet_id' => $fixture['outlet_id'],
+            'dining_table_id' => $fixture['dining_table_id'],
+            'customer_profile_id' => null,
+            'party_name' => 'Existing customer',
+            'party_size' => 2,
+            'status' => 'SEATED',
+            'created_by' => $owner->user_id,
+            'seated_by' => $owner->user_id,
+            'completed_by' => null,
+            'cancelled_by' => null,
+            'seated_at' => now(),
+            'completed_at' => null,
+            'cancelled_at' => null,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ], 'booking_id');
+        $this->actingAs($owner);
+
+        $this->post(route('walk-in.checkout.lookup'), [
+            'outlet_id' => $fixture['outlet_id'],
+            'phone' => '0771234567',
+        ]);
+        $this->post(route('walk-in.checkout.waitlist'), [
+            'outlet_id' => $fixture['outlet_id'],
+            'party_size' => 2,
+            'new_customer_name' => 'Waiting Customer',
+        ])->assertRedirect(route('dine-in.bookings', ['outlet_id' => $fixture['outlet_id']]));
+
+        $waitingBooking = DB::table('dine_in_bookings')->where('status', 'WAITING')->first();
+        $this->assertNotNull($waitingBooking->customer_profile_id);
+        $this->assertSame(0, DB::table('pos_sales')->count());
+
+        $this->post(route('dine-in.bookings.complete', ['booking_id' => $occupiedBookingId]), [
+            'outlet_id' => $fixture['outlet_id'],
+        ]);
+        $this->post(route('dine-in.bookings.seat', ['booking_id' => $waitingBooking->booking_id]), [
+            'outlet_id' => $fixture['outlet_id'],
+            'dining_table_id' => $fixture['dining_table_id'],
+        ])->assertRedirect(route('dine-in.bookings', ['outlet_id' => $fixture['outlet_id']]));
+
+        $checkoutUrl = route('walk-in.checkout', ['booking_id' => $waitingBooking->booking_id]);
+        $this->get($checkoutUrl)
+            ->assertOk()
+            ->assertSee('Waiting Customer');
+
+        $reviewResponse = $this->post(route('walk-in.checkout.review.store'), [
+            'outlet_id' => $fixture['outlet_id'],
+            'booking_id' => $waitingBooking->booking_id,
+            'order_type' => 'DINE_IN',
+            'lines' => [
+                ['variant_id' => $fixture['variant_id'], 'quantity' => 1],
+            ],
+        ]);
+        $token = basename((string) parse_url($reviewResponse->headers->get('Location'), PHP_URL_PATH));
+        $this->post(route('walk-in.checkout.complete', ['token' => $token]))
+            ->assertRedirect(route('walk-in.sales.show', ['sale_id' => 1]));
+
+        $this->assertSame('SEATED', DB::table('dine_in_bookings')->where('booking_id', $waitingBooking->booking_id)->value('status'));
+        $this->assertSame((int) $waitingBooking->booking_id, (int) DB::table('pos_sales')->value('dine_in_booking_id'));
+    }
+
+    public function test_checkout_rechecks_reserved_stock_and_table_availability_before_recording(): void
+    {
+        $fixture = $this->saleFixture();
+        $this->actingAs($this->owner());
+        $this->post(route('walk-in.checkout.lookup'), [
+            'outlet_id' => $fixture['outlet_id'],
+            'phone' => '0771234567',
+        ]);
+        $reviewResponse = $this->post(route('walk-in.checkout.review.store'), [
+            'outlet_id' => $fixture['outlet_id'],
+            'order_type' => 'TAKEAWAY',
+            'new_customer_name' => 'Stock Review Customer',
+            'lines' => [
+                ['variant_id' => $fixture['variant_id'], 'quantity' => 2],
+            ],
+        ]);
+        $token = basename((string) parse_url($reviewResponse->headers->get('Location'), PHP_URL_PATH));
+        DB::table('stock_reservations')->insert([
+            'order_line_id' => 999,
+            'batch_id' => $fixture['batch_id'],
+            'quantity_reserved' => 4,
+            'status' => 'ACTIVE',
+            'reserved_at' => now(),
+            'closed_at' => null,
+        ]);
+
+        $this->from($reviewResponse->headers->get('Location'))
+            ->post(route('walk-in.checkout.complete', ['token' => $token]))
+            ->assertSessionHasErrors('lines.0.quantity');
+        $this->assertSame(0, DB::table('pos_sales')->count());
+        $this->assertSame(5, (int) DB::table('stock_batches')->value('quantity_remaining'));
+        $this->assertSame(0, DB::table('stock_movements')->count());
+    }
+
+    public function test_checkout_rechecks_table_conflict_and_staff_outlet_scope(): void
+    {
+        $fixture = $this->saleFixture();
+        $owner = $this->owner();
+        $staff = $this->outletStaff($fixture['outlet_id']);
+        $otherOutletId = DB::table('outlets')->insertGetId([
+            'outlet_name' => 'Other Outlet',
+            'address' => 'Other address',
+            'is_active' => true,
+        ], 'outlet_id');
+        $this->actingAs($staff)
+            ->get(route('walk-in.checkout', ['outlet_id' => $otherOutletId]))
+            ->assertForbidden();
+        $this->post(route('walk-in.checkout.lookup'), [
+            'outlet_id' => $otherOutletId,
+            'phone' => '0771234567',
+        ])->assertForbidden();
+
+        $this->actingAs($owner);
+        $this->post(route('walk-in.checkout.lookup'), [
+            'outlet_id' => $fixture['outlet_id'],
+            'phone' => '0771234567',
+        ]);
+        $reviewResponse = $this->post(route('walk-in.checkout.review.store'), [
+            'outlet_id' => $fixture['outlet_id'],
+            'order_type' => 'DINE_IN',
+            'party_size' => 2,
+            'dining_table_id' => $fixture['dining_table_id'],
+            'new_customer_name' => 'Table Conflict Customer',
+            'lines' => [
+                ['variant_id' => $fixture['variant_id'], 'quantity' => 1],
+            ],
+        ]);
+        $token = basename((string) parse_url($reviewResponse->headers->get('Location'), PHP_URL_PATH));
+        DB::table('dine_in_bookings')->insert([
+            'outlet_id' => $fixture['outlet_id'],
+            'dining_table_id' => $fixture['dining_table_id'],
+            'customer_profile_id' => null,
+            'party_name' => 'Concurrent customer',
+            'party_size' => 2,
+            'status' => 'SEATED',
+            'created_by' => $owner->user_id,
+            'seated_by' => $owner->user_id,
+            'completed_by' => null,
+            'cancelled_by' => null,
+            'seated_at' => now(),
+            'completed_at' => null,
+            'cancelled_at' => null,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->from($reviewResponse->headers->get('Location'))
+            ->post(route('walk-in.checkout.complete', ['token' => $token]))
+            ->assertSessionHasErrors('dining_table_id');
+        $this->assertSame(0, DB::table('pos_sales')->count());
+        $this->assertSame(5, (int) DB::table('stock_batches')->value('quantity_remaining'));
+    }
+
     private function owner(): User
     {
         $user = new User;
@@ -347,6 +602,19 @@ class OwnerPosSaleImportTest extends TestCase
             'user_id' => 1,
             'role' => 'BUSINESS_OWNER',
             'is_active' => true,
+        ]);
+
+        return $user;
+    }
+
+    private function outletStaff(int $outletId): User
+    {
+        $user = new User;
+        $user->forceFill([
+            'user_id' => 2,
+            'role' => 'OUTLET_STAFF',
+            'is_active' => true,
+            'outlet_id' => $outletId,
         ]);
 
         return $user;
@@ -438,6 +706,19 @@ class OwnerPosSaleImportTest extends TestCase
             'weight_grams' => '60.000',
             'sku' => 'PLAIN-60',
         ], 'variant_id');
+        DB::table('retail_prices')->insert([
+            'variant_id' => $variantId,
+            'unit_price' => '60.00',
+            'effective_from' => now()->subMinute(),
+        ]);
+        $diningTableId = DB::table('dining_tables')->insertGetId([
+            'outlet_id' => $outletId,
+            'table_label' => 'A1',
+            'seating_capacity' => 4,
+            'is_active' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ], 'dining_table_id');
         $posItemCode = 'PLAIN-BUN-60G';
         DB::table('pos_item_mappings')->insert([
             'outlet_id' => $outletId,
@@ -478,6 +759,7 @@ class OwnerPosSaleImportTest extends TestCase
             'variant_id' => $variantId,
             'pos_item_code' => $posItemCode,
             'batch_id' => $batchId,
+            'dining_table_id' => $diningTableId,
         ];
     }
 
@@ -534,6 +816,45 @@ class OwnerPosSaleImportTest extends TestCase
             $table->boolean('is_active');
         });
 
+        Schema::create('customer_profiles', function (Blueprint $table) {
+            $table->bigIncrements('customer_profile_id');
+            $table->string('name', 150);
+            $table->string('phone', 32);
+            $table->string('normalized_phone', 32)->unique();
+            $table->unsignedBigInteger('user_id')->nullable()->unique();
+            $table->dateTime('created_at');
+            $table->dateTime('updated_at');
+        });
+
+        Schema::create('dining_tables', function (Blueprint $table) {
+            $table->bigIncrements('dining_table_id');
+            $table->unsignedBigInteger('outlet_id');
+            $table->string('table_label', 80);
+            $table->unsignedSmallInteger('seating_capacity');
+            $table->boolean('is_active');
+            $table->dateTime('created_at');
+            $table->dateTime('updated_at');
+        });
+
+        Schema::create('dine_in_bookings', function (Blueprint $table) {
+            $table->bigIncrements('booking_id');
+            $table->unsignedBigInteger('outlet_id');
+            $table->unsignedBigInteger('dining_table_id')->nullable();
+            $table->unsignedBigInteger('customer_profile_id')->nullable();
+            $table->string('party_name', 150);
+            $table->unsignedSmallInteger('party_size');
+            $table->string('status', 20);
+            $table->unsignedBigInteger('created_by');
+            $table->unsignedBigInteger('seated_by')->nullable();
+            $table->unsignedBigInteger('completed_by')->nullable();
+            $table->unsignedBigInteger('cancelled_by')->nullable();
+            $table->dateTime('seated_at')->nullable();
+            $table->dateTime('completed_at')->nullable();
+            $table->dateTime('cancelled_at')->nullable();
+            $table->dateTime('created_at');
+            $table->dateTime('updated_at');
+        });
+
         Schema::create('products', function (Blueprint $table) {
             $table->bigIncrements('product_id');
             $table->string('name');
@@ -545,6 +866,13 @@ class OwnerPosSaleImportTest extends TestCase
             $table->unsignedBigInteger('product_id');
             $table->decimal('weight_grams', 10, 3);
             $table->string('sku');
+        });
+
+        Schema::create('retail_prices', function (Blueprint $table) {
+            $table->bigIncrements('retail_price_id');
+            $table->unsignedBigInteger('variant_id');
+            $table->decimal('unit_price', 12, 2);
+            $table->dateTime('effective_from');
         });
 
         Schema::create('pos_item_mappings', function (Blueprint $table) {
@@ -560,6 +888,8 @@ class OwnerPosSaleImportTest extends TestCase
             $table->string('pos_transaction_ref');
             $table->dateTime('sold_at');
             $table->unsignedBigInteger('order_id')->nullable();
+            $table->unsignedBigInteger('customer_profile_id')->nullable();
+            $table->unsignedBigInteger('dine_in_booking_id')->nullable();
             $table->unique(['outlet_id', 'pos_transaction_ref']);
         });
 

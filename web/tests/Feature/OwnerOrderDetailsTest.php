@@ -69,11 +69,16 @@ class OwnerOrderDetailsTest extends TestCase
         $this->actingAs($this->owner());
         $this->get(route('owner.orders'))
             ->assertOk()
+            ->assertSee('Order number')
+            ->assertSee('ORD-00001')
             ->assertSee(route('owner.orders.show', ['order_reference' => 'ORD-FIVE-BUNS']), false)
             ->assertDontSee('+94771234567');
 
         $this->get(route('owner.orders.show', ['order_reference' => 'ORD-FIVE-BUNS']))
             ->assertOk()
+            ->assertSee('ORD-00001')
+            ->assertSee('Full order reference')
+            ->assertSee('value="ORD-FIVE-BUNS"', false)
             ->assertSee('ORD-FIVE-BUNS')
             ->assertSee('SUBMITTED')
             ->assertSee('2026-12-04 10:00:00')

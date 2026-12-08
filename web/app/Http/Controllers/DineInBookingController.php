@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\User;
+use App\Services\DiningTableAvailability;
 use App\Support\SriLankanMobilePhone;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
@@ -234,7 +235,7 @@ class DineInBookingController extends Controller
             }
         } elseif ($partyName === '') {
             throw ValidationException::withMessages([
-                'party_name' => 'Enter a name for this party.',
+                'party_name' => 'Enter a customer name.',
             ]);
         }
 
@@ -365,7 +366,7 @@ class DineInBookingController extends Controller
 
         return redirect()
             ->route('dine-in.bookings', ['outlet_id' => $outletId])
-            ->with('status', $data['mode'] === 'seat' ? 'Walk-in party seated.' : 'Party added to the waiting list.');
+            ->with('status', $data['mode'] === 'seat' ? 'Walk-in customer seated.' : 'Customer added to the waiting list.');
     }
 
     private function customerLookup(User $user, ?int $outletId): ?array
@@ -432,7 +433,7 @@ class DineInBookingController extends Controller
 
             if ($bookingSnapshot->status !== 'WAITING') {
                 throw ValidationException::withMessages([
-                    'booking' => 'Only a waiting party can be seated.',
+                    'booking' => 'Only a waiting customer can be seated.',
                 ]);
             }
 
@@ -452,13 +453,13 @@ class DineInBookingController extends Controller
 
             if ($booking->status !== 'WAITING') {
                 throw ValidationException::withMessages([
-                    'booking' => 'Only a waiting party can be seated.',
+                    'booking' => 'Only a waiting customer can be seated.',
                 ]);
             }
 
             if ((int) $booking->party_size > (int) $table->seating_capacity) {
                 throw ValidationException::withMessages([
-                    'dining_table_id' => 'This table does not have enough seats for the party.',
+                    'dining_table_id' => 'This table does not have enough seats for the number of guests.',
                 ]);
             }
 
@@ -475,7 +476,7 @@ class DineInBookingController extends Controller
 
         return redirect()
             ->route('dine-in.bookings', ['outlet_id' => $requestedOutletId ?? $user->outlet_id])
-            ->with('status', 'Waiting party seated.');
+            ->with('status', 'Waiting customer seated.');
     }
 
     public function cancelWaiting(Request $request, int $booking_id): RedirectResponse
@@ -498,7 +499,7 @@ class DineInBookingController extends Controller
 
             if ($booking->status !== 'WAITING') {
                 throw ValidationException::withMessages([
-                    'booking' => 'Only a waiting party can be cancelled.',
+                    'booking' => 'Only a waiting customer can be cancelled.',
                 ]);
             }
 
@@ -514,7 +515,7 @@ class DineInBookingController extends Controller
 
         return redirect()
             ->route('dine-in.bookings', ['outlet_id' => $requestedOutletId ?? $user->outlet_id])
-            ->with('status', 'Waiting party cancelled.');
+            ->with('status', 'Waiting customer cancelled.');
     }
 
     public function completeVisit(Request $request, int $booking_id): RedirectResponse
@@ -536,7 +537,7 @@ class DineInBookingController extends Controller
 
             if ($bookingSnapshot->status !== 'SEATED' || $bookingSnapshot->dining_table_id === null) {
                 throw ValidationException::withMessages([
-                    'booking' => 'Only a seated party can complete a visit.',
+                    'booking' => 'Only a seated customer visit can be completed.',
                 ]);
             }
 
@@ -662,37 +663,6 @@ class DineInBookingController extends Controller
 
     private function lockAvailableTable(int $outletId, int $tableId, int $partySize): object
     {
-        $table = DB::table('dining_tables')
-            ->where('dining_table_id', $tableId)
-            ->where('outlet_id', $outletId)
-            ->where('is_active', true)
-            ->lockForUpdate()
-            ->first(['dining_table_id', 'seating_capacity']);
-
-        if ($table === null) {
-            throw ValidationException::withMessages([
-                'dining_table_id' => 'Select an active table at this outlet.',
-            ]);
-        }
-
-        if ((int) $table->seating_capacity < $partySize) {
-            throw ValidationException::withMessages([
-                'dining_table_id' => 'This table does not have enough seats for the party.',
-            ]);
-        }
-
-        if (
-            DB::table('dine_in_bookings')
-                ->where('dining_table_id', $tableId)
-                ->where('status', 'SEATED')
-                ->lockForUpdate()
-                ->exists()
-        ) {
-            throw ValidationException::withMessages([
-                'dining_table_id' => 'This table is already occupied.',
-            ]);
-        }
-
-        return $table;
+        return app(DiningTableAvailability::class)->lockAvailableTable($outletId, $tableId, $partySize);
     }
 }

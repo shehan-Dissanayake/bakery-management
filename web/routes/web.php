@@ -15,6 +15,7 @@ use App\Http\Controllers\OwnerUserManagementController;
 use App\Http\Controllers\StorefrontHomeController;
 use App\Http\Controllers\SupplierOfferController;
 use App\Http\Controllers\SupplierSessionController;
+use App\Http\Controllers\WalkInCheckoutController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', [StorefrontHomeController::class, 'index'])
@@ -165,6 +166,31 @@ Route::post('/owner/logout', [OwnerSessionController::class, 'destroy'])
     ->name('owner.logout');
 
 Route::middleware(['auth', 'account.access:BUSINESS_OWNER,OUTLET_STAFF'])->group(function () {
+    Route::get('/walk-in/checkout', [WalkInCheckoutController::class, 'create'])
+        ->name('walk-in.checkout');
+
+    Route::post('/walk-in/checkout/customer-lookup', [WalkInCheckoutController::class, 'lookupCustomer'])
+        ->middleware('throttle:30,1')
+        ->name('walk-in.checkout.lookup');
+
+    Route::post('/walk-in/checkout/review', [WalkInCheckoutController::class, 'review'])
+        ->name('walk-in.checkout.review.store');
+
+    Route::get('/walk-in/checkout/review/{token}', [WalkInCheckoutController::class, 'showReview'])
+        ->whereUuid('token')
+        ->name('walk-in.checkout.review');
+
+    Route::post('/walk-in/checkout/review/{token}/record', [WalkInCheckoutController::class, 'complete'])
+        ->whereUuid('token')
+        ->name('walk-in.checkout.complete');
+
+    Route::post('/walk-in/checkout/waiting-list', [WalkInCheckoutController::class, 'storeWaitingList'])
+        ->name('walk-in.checkout.waitlist');
+
+    Route::get('/walk-in/sales/{sale_id}', [WalkInCheckoutController::class, 'showSale'])
+        ->whereNumber('sale_id')
+        ->name('walk-in.sales.show');
+
     Route::get('/dine-in/bookings', [DineInBookingController::class, 'index'])
         ->name('dine-in.bookings');
 

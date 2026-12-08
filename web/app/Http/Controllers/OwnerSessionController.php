@@ -59,10 +59,15 @@ class OwnerSessionController extends Controller
         abort_unless($user->role === 'BUSINESS_OWNER' && $user->is_active, 403);
 
         $orders = DB::table('customer_orders')
-            ->select('order_reference', 'status', 'submitted_at')
+            ->select('order_id', 'order_reference', 'status', 'submitted_at')
             ->orderByDesc('submitted_at')
             ->orderByDesc('order_id')
             ->paginate(25);
+        $orders->getCollection()->transform(function ($order) {
+            $order->order_number = 'ORD-'.str_pad((string) $order->order_id, 5, '0', STR_PAD_LEFT);
+
+            return $order;
+        });
 
         return view('owner.orders', ['orders' => $orders]);
     }
@@ -317,6 +322,7 @@ class OwnerSessionController extends Controller
             ]);
 
         abort_if($order === null, 404);
+        $orderNumber = 'ORD-'.str_pad((string) $order->order_id, 5, '0', STR_PAD_LEFT);
 
         $totalMinorUnits = '0';
         $lines = DB::table('customer_order_lines as l')
@@ -472,6 +478,7 @@ class OwnerSessionController extends Controller
 
         return view('owner.order-details', [
             'order' => $order,
+            'orderNumber' => $orderNumber,
             'lines' => $lines,
             'activeOutlets' => $activeOutlets,
             'formatted_order_total' => $this->formatMinorUnits($totalMinorUnits),

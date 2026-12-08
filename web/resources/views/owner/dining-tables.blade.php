@@ -86,7 +86,7 @@
                                 <td>{{ $table->is_active ? 'Active' : 'Inactive' }}</td>
                                 <td>
                                     @if ($table->current_booking_id !== null)
-                                        Seated: {{ $table->current_party_name }}
+                                        Customer: {{ $table->current_party_name }}
                                     @else
                                         Free
                                     @endif
@@ -100,7 +100,7 @@
                                         </button>
                                     </form>
                                     @if ($table->current_booking_id !== null)
-                                        <small>A seated party must leave before this table can be deactivated.</small>
+                                        <small>The seated customer must complete the visit before this table can be deactivated.</small>
                                     @endif
                                 </td>
                             </tr>
