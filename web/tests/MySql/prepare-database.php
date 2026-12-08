@@ -92,6 +92,11 @@ if ($selectedDatabase !== $testDatabase) {
     exit(1);
 }
 
+if (! resetCustomerProfileSchema($connection)) {
+    fwrite(STDERR, "Could not reset customer profile changes in the isolated MySQL test database.\n");
+    exit(1);
+}
+
 if (! $connection->multi_query($baseline)) {
     fwrite(STDERR, "Could not initialize the isolated MySQL database from bakery-baseline.sql.\n");
     exit(1);
@@ -152,6 +157,109 @@ function readDotenvValue(string $path, string $name): ?string
 {
     if (! is_file($path)) {
         return null;
+    }
+
+    function resetCustomerProfileSchema(mysqli $connection): bool
+    {
+        foreach ([
+            ['customer_orders', 'fk_customer_orders_customer_profile', 'ix_customer_orders_customer_profile'],
+            ['dine_in_bookings', 'fk_dine_in_bookings_customer_profile', 'ix_dine_in_bookings_customer_profile'],
+        ] as [$table, $foreignKey, $index]) {
+            $columnResult = $connection->query(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{$table}' AND COLUMN_NAME = 'customer_profile_id'",
+            );
+
+            if (! $columnResult || (int) $columnResult->fetch_row()[0] === 0) {
+                continue;
+            }
+
+            $foreignKeyResult = $connection->query(
+                "SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = '{$table}' AND CONSTRAINT_NAME = '{$foreignKey}'",
+            );
+            if (! $foreignKeyResult) {
+                return false;
+            }
+
+            if (
+                (int) $foreignKeyResult->fetch_row()[0] > 0
+                && ! $connection->query("ALTER TABLE `{$table}` DROP FOREIGN KEY `{$foreignKey}`")
+            ) {
+                return false;
+            }
+
+            $indexResult = $connection->query(
+                "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{$table}' AND INDEX_NAME = '{$index}'",
+            );
+            if (! $indexResult) {
+                return false;
+            }
+
+            if (
+                (int) $indexResult->fetch_row()[0] > 0
+                && ! $connection->query("ALTER TABLE `{$table}` DROP INDEX `{$index}`")
+            ) {
+                return false;
+            }
+
+            if (! $connection->query("ALTER TABLE `{$table}` DROP COLUMN `customer_profile_id`")) {
+                return false;
+            }
+        }
+
+        $profileTableResult = $connection->query(
+            "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'customer_profiles'",
+        );
+        if (! $profileTableResult) {
+            return false;
+        }
+
+        if (
+            (int) $profileTableResult->fetch_row()[0] > 0
+            && ! $connection->query('DROP TABLE `customer_profiles`')
+        ) {
+            return false;
+        }
+
+        $roleResult = $connection->query(
+            "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'role'",
+        );
+        if (! $roleResult) {
+            return false;
+        }
+
+        $role = $roleResult->fetch_row()[0] ?? '';
+
+        if (str_contains(strtolower((string) $role), "'customer'")) {
+            $constraintResult = $connection->query(
+                "SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND CONSTRAINT_NAME = 'chk_user_assignment_v2' AND CONSTRAINT_TYPE = 'CHECK'",
+            );
+            if (! $constraintResult) {
+                return false;
+            }
+
+            if (
+                (int) $constraintResult->fetch_row()[0] > 0
+                && ! $connection->query('ALTER TABLE `users` DROP CHECK `chk_user_assignment_v2`')
+            ) {
+                return false;
+            }
+
+            if (
+                ! $connection->query(
+                    "ALTER TABLE `users` MODIFY `role` ENUM('SUPPLIER','PURCHASING_STAFF','OUTLET_STAFF','BUSINESS_OWNER') NOT NULL",
+                )
+                || ! $connection->query(
+                    'ALTER TABLE `users` ADD CONSTRAINT `chk_user_assignment_v2` CHECK ('.
+                    "(`role` = 'SUPPLIER' AND `supplier_id` IS NOT NULL AND `outlet_id` IS NULL) OR ".
+                    "(`role` = 'OUTLET_STAFF' AND `outlet_id` IS NOT NULL AND `supplier_id` IS NULL) OR ".
+                    "(`role` IN ('PURCHASING_STAFF','BUSINESS_OWNER') AND `supplier_id` IS NULL AND `outlet_id` IS NULL))",
+                )
+            ) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     foreach (file($path, FILE_IGNORE_NEW_LINES) as $line) {

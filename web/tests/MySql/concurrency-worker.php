@@ -6,6 +6,7 @@ use App\Http\Controllers\OwnerSessionController;
 use App\Models\User;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -193,6 +194,26 @@ try {
                 (int) getenv('MYSQL_INVENTORY_WORKER_BOOKING_ID'),
             );
             break;
+        case 'create-customer-profile':
+            $barrierBatchId = (int) ($input['barrier_batch_id'] ?? 0);
+            $barrierBatch = DB::table('stock_batches')
+                ->where('batch_id', $barrierBatchId)
+                ->lockForUpdate()
+                ->first(['batch_id']);
+
+            if ($barrierBatch === null) {
+                throw new RuntimeException('Customer profile concurrency worker could not acquire its test barrier.');
+            }
+
+            DB::table('customer_profiles')->insert([
+                'name' => $input['name'],
+                'phone' => $input['phone'],
+                'normalized_phone' => $input['normalized_phone'],
+                'user_id' => null,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            break;
         default:
             throw new RuntimeException('Unknown concurrency worker action.');
     }
@@ -201,6 +222,16 @@ try {
         $resultPath,
         json_encode([
             'status' => 'success',
+            'connection_id_before_action' => $connectionIdBeforeAction,
+            'connection_id_after_action' => (int) DB::selectOne('SELECT CONNECTION_ID() AS connection_id')->connection_id,
+        ], JSON_THROW_ON_ERROR),
+        LOCK_EX,
+    );
+} catch (UniqueConstraintViolationException) {
+    file_put_contents(
+        $resultPath,
+        json_encode([
+            'status' => 'duplicate',
             'connection_id_before_action' => $connectionIdBeforeAction,
             'connection_id_after_action' => (int) DB::selectOne('SELECT CONNECTION_ID() AS connection_id')->connection_id,
         ], JSON_THROW_ON_ERROR),
