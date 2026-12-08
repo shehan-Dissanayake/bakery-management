@@ -1,24 +1,29 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ $outlet->outlet_name }} staff dashboard</title>
-</head>
-<body>
-    <main>
-        <h1>{{ $outlet->outlet_name }} staff dashboard</h1>
-        <p>This account can manage dine-in visits and view inventory for this outlet.</p>
-        <nav aria-label="Outlet staff actions">
-            <ul>
-                <li><a href="{{ route('dine-in.bookings') }}">Dine-in bookings and walk-in customers</a></li>
-                <li><a href="{{ route('staff.inventory') }}">View outlet inventory</a></li>
-            </ul>
+@extends('layouts.internal')
+
+@section('title', $outlet->outlet_name.' staff dashboard')
+@section('page-eyebrow', 'Outlet staff workspace')
+@section('page-title', 'Your shift starts here')
+@section('page-description', 'Use the shortcuts below to manage dine-in visits or check what is available at your outlet.')
+
+@section('content')
+    <div class="portal-stack">
+        <section class="portal-outlet-banner" aria-label="Assigned outlet">
+            <div>
+                <span class="portal-outlet-banner__label">Your assigned outlet</span>
+                <strong>{{ $outlet->outlet_name }}</strong>
+            </div>
+            <p class="portal-outlet-banner__note">Your account is scoped to this outlet. Inventory is read-only here.</p>
+        </section>
+
+        <nav class="portal-quick-links" aria-label="Outlet staff tasks">
+            <a class="portal-quick-link" href="{{ route('dine-in.bookings') }}">
+                <strong>Dine-in bookings</strong>
+                <span>Look up walk-in customers, seat a party, and complete visits →</span>
+            </a>
+            <a class="portal-quick-link" href="{{ route('staff.inventory') }}">
+                <strong>View inventory</strong>
+                <span>Check on-hand, reserved, and available stock for this outlet →</span>
+            </a>
         </nav>
-        <form method="POST" action="{{ route('staff.logout') }}">
-            @csrf
-            <button type="submit">Sign out</button>
-        </form>
-    </main>
-</body>
-</html>
+    </div>
+@endsection

@@ -1,53 +1,51 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Customer orders</title>
-</head>
-<body>
-    <main>
-        <h1>Customer orders</h1>
+@extends('layouts.internal')
 
-        <p><a href="{{ route('owner.users') }}">Staff and supplier accounts</a></p>
-        <p><a href="{{ route('owner.catalog') }}">Catalog management</a></p>
-        <p><a href="{{ route('owner.inventory') }}">Outlet inventory</a></p>
-        <p><a href="{{ route('owner.dining-tables') }}">Dining table management</a></p>
-        <p><a href="{{ route('dine-in.bookings') }}">Dine-in bookings</a></p>
+@section('title', 'Customer orders')
+@section('page-eyebrow', 'Owner workspace')
+@section('page-title', 'Customer orders')
+@section('page-description', 'Review submitted storefront orders and follow their current status.')
 
-        <form method="POST" action="{{ route('owner.logout') }}">
-            @csrf
-            <button type="submit">Sign out</button>
-        </form>
+@section('content')
+    <section class="portal-panel" aria-labelledby="orders-title">
+        <div class="portal-panel__heading">
+            <div>
+                <h2 id="orders-title">Recent orders</h2>
+                <p>Order details and fulfillment remain managed through the existing order workflow.</p>
+            </div>
+        </div>
 
         @if ($orders->isEmpty())
-            <p>No customer orders yet.</p>
+            <div class="portal-empty-state">
+                <strong>No customer orders yet</strong>
+                <p>Submitted storefront orders will appear here.</p>
+            </div>
         @else
-            <table>
-                <thead>
-                    <tr>
-                        <th scope="col">Reference</th>
-                        <th scope="col">Status</th>
-                        <th scope="col">Submitted at</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @foreach ($orders as $order)
+            <div class="portal-table-wrap">
+                <table class="portal-table">
+                    <thead>
                         <tr>
-                            <td>
-                                <a href="{{ route('owner.orders.show', ['order_reference' => $order->order_reference]) }}">
-                                    {{ $order->order_reference }}
-                                </a>
-                            </td>
-                            <td>{{ $order->status }}</td>
-                            <td>{{ $order->submitted_at }}</td>
+                            <th scope="col">Reference</th>
+                            <th scope="col">Status</th>
+                            <th scope="col">Submitted at</th>
                         </tr>
-                    @endforeach
-                </tbody>
-            </table>
+                    </thead>
+                    <tbody>
+                        @foreach ($orders as $order)
+                            <tr>
+                                <td>
+                                    <a class="portal-link" href="{{ route('owner.orders.show', ['order_reference' => $order->order_reference]) }}">
+                                        {{ $order->order_reference }}
+                                    </a>
+                                </td>
+                                <td><span class="portal-status">{{ $order->status }}</span></td>
+                                <td>{{ $order->submitted_at }}</td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
 
-            {{ $orders->links() }}
+            <div class="portal-pagination">{{ $orders->links() }}</div>
         @endif
-    </main>
-</body>
-</html>
+    </section>
+@endsection

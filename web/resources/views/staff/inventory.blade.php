@@ -1,55 +1,87 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ $outlet->outlet_name }} inventory</title>
-</head>
-<body>
-    <main>
-        <h1>{{ $outlet->outlet_name }} inventory</h1>
-        <p>Read-only inventory for your assigned outlet.</p>
+@extends('layouts.internal')
+
+@section('title', $outlet->outlet_name.' inventory')
+@section('page-eyebrow', 'Outlet staff workspace')
+@section('page-title', $outlet->outlet_name.' inventory')
+@section('page-description', 'Read-only stock information for your assigned outlet.')
+
+@section('content')
+    <div class="portal-stack">
+        <section class="portal-outlet-banner" aria-label="Assigned outlet">
+            <div>
+                <span class="portal-outlet-banner__label">Assigned outlet</span>
+                <strong>{{ $outlet->outlet_name }}</strong>
+            </div>
+            <p class="portal-outlet-banner__note">Purchasing and stock adjustments are managed by the owner.</p>
+        </section>
 
         @if ($inventoryByOutlet->isEmpty())
-            <p>No inventory batches found for this outlet.</p>
+            <section class="portal-panel">
+                <div class="portal-empty-state">
+                    <strong>No inventory batches found</strong>
+                    <p>There is no current inventory information for this outlet.</p>
+                </div>
+            </section>
         @else
             @foreach ($inventoryByOutlet as $outletInventory)
-                @foreach ($outletInventory->variants as $variant)
-                    <section>
-                        <h2>{{ $variant->product_name }} — {{ $variant->weight_grams }} g</h2>
-                        <p>
-                            On hand: {{ $variant->on_hand_quantity }};
-                            actively reserved: {{ $variant->active_reserved_quantity }};
-                            available to sell: {{ $variant->available_quantity }}
-                        </p>
-                        <table>
-                            <thead>
-                                <tr>
-                                    <th scope="col">Batch ID</th>
-                                    <th scope="col">Expiry date</th>
-                                    <th scope="col">On hand</th>
-                                    <th scope="col">Actively reserved</th>
-                                    <th scope="col">Available to sell</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                @foreach ($variant->batches as $batch)
-                                    <tr>
-                                        <td>{{ $batch->batch_id }}</td>
-                                        <td>{{ $batch->expiry_date }}</td>
-                                        <td>{{ $batch->on_hand_quantity }}</td>
-                                        <td>{{ $batch->active_reserved_quantity }}</td>
-                                        <td>{{ $batch->available_quantity }}</td>
-                                    </tr>
-                                @endforeach
-                            </tbody>
-                        </table>
+                @foreach ($outletInventory->variants as $variantIndex => $variant)
+                    <section class="portal-panel" aria-labelledby="variant-{{ $loop->parent->index }}-{{ $variantIndex }}">
+                        <div class="portal-panel__heading">
+                            <div>
+                                <h2 id="variant-{{ $loop->parent->index }}-{{ $variantIndex }}">{{ $variant->product_name }} — {{ $variant->weight_grams }} g</h2>
+                                <p>Current quantity overview and batch breakdown.</p>
+                            </div>
+                        </div>
+
+                        <div class="portal-inventory-grid" aria-label="Current quantities">
+                            <div class="portal-inventory-metric">
+                                <span>On hand</span>
+                                <strong>{{ $variant->on_hand_quantity }}</strong>
+                            </div>
+                            <div class="portal-inventory-metric portal-inventory-metric--reserved">
+                                <span>Reserved</span>
+                                <strong>{{ $variant->active_reserved_quantity }}</strong>
+                            </div>
+                            <div class="portal-inventory-metric portal-inventory-metric--available">
+                                <span>Available to sell</span>
+                                <strong>{{ $variant->available_quantity }}</strong>
+                            </div>
+                        </div>
+
+                        @if ($variant->batches->isEmpty())
+                            <div class="portal-empty-state">
+                                <strong>No batches listed</strong>
+                                <p>There are no batch details for this product variant.</p>
+                            </div>
+                        @else
+                            <div class="portal-table-wrap">
+                                <table class="portal-table">
+                                    <thead>
+                                        <tr>
+                                            <th scope="col">Batch ID</th>
+                                            <th scope="col">Expiry date</th>
+                                            <th scope="col">On hand</th>
+                                            <th scope="col">Reserved</th>
+                                            <th scope="col">Available</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach ($variant->batches as $batch)
+                                            <tr>
+                                                <td>{{ $batch->batch_id }}</td>
+                                                <td>{{ $batch->expiry_date }}</td>
+                                                <td>{{ $batch->on_hand_quantity }}</td>
+                                                <td>{{ $batch->active_reserved_quantity }}</td>
+                                                <td><strong>{{ $batch->available_quantity }}</strong></td>
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table>
+                            </div>
+                        @endif
                     </section>
                 @endforeach
             @endforeach
         @endif
-
-        <p><a href="{{ route('staff.dashboard') }}">Back to outlet dashboard</a></p>
-    </main>
-</body>
-</html>
+    </div>
+@endsection

@@ -1,42 +1,35 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Owner sign-in</title>
-</head>
-<body>
-    <main>
-        <h1>Owner sign-in</h1>
+@extends('layouts.internal')
 
-        @if ($errors->any())
-            <ul role="alert">
-                @foreach ($errors->all() as $error)
-                    <li>{{ $error }}</li>
-                @endforeach
-            </ul>
-        @endif
+@section('title', 'Owner sign-in')
+@section('page-eyebrow', 'The Flour Room · Internal portal')
+@section('page-title', 'Owner sign-in')
+@section('page-description', 'Sign in to manage bakery operations across your outlets.')
 
-        <form method="POST" action="{{ route('owner.login.store') }}">
+@section('content')
+    <section class="portal-login-card" aria-label="Business owner sign-in">
+        <form class="portal-form" method="POST" action="{{ route('owner.login.store') }}">
             @csrf
 
-            <p>
+            <div class="portal-field">
                 <label for="email">Email</label>
-                <input id="email" name="email" type="email"
-                       value="{{ old('email') }}" autocomplete="username" required>
-            </p>
+                <input id="email" name="email" type="email" value="{{ old('email') }}"
+                       autocomplete="username" required autofocus>
+                @error('email') <span class="portal-field__error">{{ $message }}</span> @enderror
+            </div>
 
-            <p>
+            <div class="portal-field">
                 <label for="password">Password</label>
                 <input id="password" name="password" type="password"
                        autocomplete="current-password" required>
-            </p>
+                @error('password') <span class="portal-field__error">{{ $message }}</span> @enderror
+            </div>
 
-            <button type="submit">Sign in</button>
+            <button class="portal-button" type="submit">Sign in to owner portal</button>
         </form>
 
-        <p><a href="{{ route('supplier.login') }}">Supplier sign-in</a></p>
-        <p><a href="{{ route('staff.login') }}">Outlet staff sign-in</a></p>
-    </main>
-</body>
-</html>
+        <nav class="portal-login-alternatives" aria-label="Other internal sign-in pages">
+            <a href="{{ route('staff.login') }}">Outlet staff sign-in</a>
+            <a href="{{ route('supplier.login') }}">Supplier sign-in</a>
+        </nav>
+    </section>
+@endsection
