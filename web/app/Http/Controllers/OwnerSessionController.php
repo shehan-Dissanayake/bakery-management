@@ -1215,7 +1215,9 @@ class OwnerSessionController extends Controller
         $request->session()->invalidate();
         $request->session()->regenerateToken();
 
-        return redirect()->route('login');
+        $redirectRoute = $request->input('redirect_to') === 'customer.login' ? 'customer.login' : 'login';
+
+        return redirect()->route($redirectRoute);
     }
 
     private function toMinorUnits(string $amount): string
