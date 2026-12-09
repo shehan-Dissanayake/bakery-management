@@ -145,7 +145,7 @@ class OwnerSessionController extends Controller
             ->whereNull('pl.order_line_id')
             ->orderByDesc('pu.purchased_at')
             ->orderByDesc('pl.purchase_line_id')
-            ->get([
+            ->paginate(20, [
                 'pl.purchase_line_id',
                 'pl.quantity_ordered',
                 'pl.agreed_unit_cost',
@@ -160,10 +160,12 @@ class OwnerSessionController extends Controller
                 'b.quantity_received',
                 'b.expiry_date',
             ]);
-        $replenishments->each(function ($purchaseLine): void {
+        $replenishments->through(function ($purchaseLine) {
             $purchaseLine->formatted_unit_cost = $this->formatMinorUnits(
                 (string) $this->toMinorUnits((string) $purchaseLine->agreed_unit_cost),
             );
+
+            return $purchaseLine;
         });
 
         return view('owner.replenishment', [
@@ -178,6 +180,18 @@ class OwnerSessionController extends Controller
         $owner = $request->user();
 
         abort_unless($owner->role === 'BUSINESS_OWNER' && $owner->is_active, 403);
+
+        if ($request->exists('purchase_selection')) {
+            $selection = $request->validate([
+                'purchase_selection' => ['required', 'string', 'regex:/\A[0-9]+:[0-9]+:[0-9]+\.[0-9]{2}\z/'],
+            ])['purchase_selection'];
+            [$variantId, $offerId, $unitCost] = explode(':', $selection);
+            $request->merge([
+                'variant_id' => $variantId,
+                'offer_id' => $offerId,
+                'displayed_unit_cost' => $unitCost,
+            ]);
+        }
 
         $data = $request->validate([
             'outlet_id' => ['required', 'integer', 'min:1'],

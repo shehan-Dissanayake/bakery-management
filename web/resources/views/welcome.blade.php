@@ -27,11 +27,7 @@
             <a class="cart-link" href="{{ route('catalog.cart') }}">
                 Cart <span class="cart-count" aria-label="{{ $cartCount }} items in cart">{{ $cartCount }}</span>
             </a>
-            @if (auth()->user()?->role === 'CUSTOMER')
-                <a href="{{ route('customer.profile') }}">My account</a>
-            @elseif (! auth()->check())
-                <a href="{{ route('customer.login') }}">Sign in</a>
-            @endif
+            <x-storefront.account-nav />
         </nav>
 
         <details class="mobile-nav">
@@ -43,11 +39,7 @@
                 <a href="{{ route('catalog.index') }}">Menu <span aria-hidden="true">↗</span></a>
                 <a href="#dine-with-us">Dine with us <span aria-hidden="true">↓</span></a>
                 <a href="{{ route('catalog.cart') }}">Cart <span class="mobile-cart-count">{{ $cartCount }}</span></a>
-                @if (auth()->user()?->role === 'CUSTOMER')
-                    <a href="{{ route('customer.profile') }}">My account <span aria-hidden="true">↗</span></a>
-                @elseif (! auth()->check())
-                    <a href="{{ route('customer.login') }}">Sign in <span aria-hidden="true">↗</span></a>
-                @endif
+                <x-storefront.account-nav :mobile="true" />
             </nav>
         </details>
     </header>

@@ -336,6 +336,7 @@ class CustomerCartCheckoutTest extends TestCase
             $table->string('name', 150);
             $table->text('description')->nullable();
             $table->boolean('is_active')->default(true);
+            $table->boolean('is_on_menu')->default(true);
         });
 
         Schema::create('product_variants', function (Blueprint $table) {

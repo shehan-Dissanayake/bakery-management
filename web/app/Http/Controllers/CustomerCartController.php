@@ -29,7 +29,7 @@ class CustomerCartController extends Controller
         ]);
         $variantId = (int) $data['variant_id'];
 
-        if (! CurrentCatalogVariants::query()->where('v.variant_id', $variantId)->exists()) {
+        if (! CurrentCatalogVariants::menu()->where('v.variant_id', $variantId)->exists()) {
             throw ValidationException::withMessages([
                 'variant_id' => 'This item is no longer available to add.',
             ]);
@@ -331,7 +331,7 @@ class CustomerCartController extends Controller
                 'v.weight_grams',
             ])
             ->keyBy('variant_id');
-        $pricedVariants = CurrentCatalogVariants::query()
+        $pricedVariants = CurrentCatalogVariants::menu()
             ->whereIn('v.variant_id', $variantIds)
             ->get()
             ->keyBy('variant_id');

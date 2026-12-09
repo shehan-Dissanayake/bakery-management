@@ -3,11 +3,14 @@
 namespace App\Http\Controllers;
 
 use App\Models\User;
+use App\Support\AccountAccess;
 use Carbon\Carbon;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
@@ -59,14 +62,79 @@ class OwnerCatalogController extends Controller
                 return $variant;
             });
 
+        $menuVisibilityAvailable = Schema::hasColumn('products', 'is_on_menu');
+        $products = DB::table('products')
+            ->orderBy('name')
+            ->orderBy('product_id')
+            ->get(['product_id', 'name', 'is_active', $menuVisibilityAvailable ? 'is_on_menu' : DB::raw('1 as is_on_menu')]);
+
         return view('owner.catalog', [
-            'products' => DB::table('products')
-                ->where('is_active', true)
-                ->orderBy('name')
-                ->orderBy('product_id')
-                ->get(['product_id', 'name']),
+            'products' => $products->where('is_active', true),
+            'managedProducts' => $products,
+            'menuVisibilityAvailable' => $menuVisibilityAvailable,
             'variants' => $variants,
         ]);
+    }
+
+    public function updateMenuVisibility(Request $request, int $product): RedirectResponse
+    {
+        $this->activeOwner($request);
+        if (! Schema::hasColumn('products', 'is_on_menu')) {
+            return redirect()->route('owner.catalog')->withErrors([
+                'product' => 'Apply the menu visibility database migration to enable this action.',
+            ]);
+        }
+
+        $data = $request->validate(['is_on_menu' => ['required', 'boolean']]);
+        $onMenu = (bool) $data['is_on_menu'];
+
+        DB::transaction(function () use ($product, $onMenu): void {
+            $row = DB::table('products')->where('product_id', $product)->lockForUpdate()->first();
+            abort_if($row === null, 404);
+            abort_if($onMenu && ! $row->is_active, 422, 'This product is inactive.');
+
+            DB::table('product_variants')->where('product_id', $product)
+                ->orderBy('variant_id')->lockForUpdate()->get(['variant_id']);
+
+            DB::table('products')->where('product_id', $product)->update(['is_on_menu' => $onMenu]);
+        }, 3);
+
+        return redirect()->route('owner.catalog')->with('status', $onMenu
+            ? 'Product shown on the customer menu when it has a current selling price.'
+            : 'Product hidden from the customer menu.');
+    }
+
+    public function destroyProduct(Request $request, int $product): RedirectResponse
+    {
+        $this->activeOwner($request);
+
+        try {
+            DB::transaction(function () use ($product): void {
+                $row = DB::table('products')->where('product_id', $product)->lockForUpdate()->first(['product_id']);
+                abort_if($row === null, 404);
+
+                $variantIds = DB::table('product_variants')->where('product_id', $product)
+                    ->orderBy('variant_id')->lockForUpdate()->pluck('variant_id');
+
+                DB::table('retail_prices')->whereIn('variant_id', $variantIds)->delete();
+                DB::table('product_variants')->whereIn('variant_id', $variantIds)->delete();
+                DB::table('products')->where('product_id', $product)->delete();
+            }, 3);
+        } catch (QueryException $exception) {
+            $code = (int) ($exception->errorInfo[1] ?? 0);
+            $foreignKeyFailure = $code === 1451
+                || ($code === 19 && str_contains($exception->errorInfo[2] ?? '', 'FOREIGN KEY constraint failed'));
+
+            if (! $foreignKeyFailure) {
+                throw $exception;
+            }
+
+            return redirect()->route('owner.catalog')->withErrors([
+                'product' => 'This product is linked to other records. Hide it from the menu to keep its history.',
+            ]);
+        }
+
+        return redirect()->route('owner.catalog')->with('status', 'Product deleted.');
     }
 
     public function storeProduct(Request $request): RedirectResponse
@@ -184,12 +252,7 @@ class OwnerCatalogController extends Controller
     {
         $user = $request->user();
 
-        abort_unless(
-            $user instanceof User
-                && $user->role === 'BUSINESS_OWNER'
-                && $user->is_active,
-            403,
-        );
+        abort_unless(AccountAccess::allows($user, 'BUSINESS_OWNER'), 403);
 
         return $user;
     }

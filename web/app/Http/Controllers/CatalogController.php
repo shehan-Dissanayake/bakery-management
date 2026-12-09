@@ -9,7 +9,7 @@ class CatalogController extends Controller
 {
     public function index(): View
     {
-        $items = CurrentCatalogVariants::query()
+        $items = CurrentCatalogVariants::menu()
             ->orderBy('p.name')
             ->orderBy('v.weight_grams')
             ->orderBy('v.variant_id')

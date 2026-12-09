@@ -94,6 +94,37 @@ class OwnerDiningTableController extends Controller
             ->with('status', 'Dining table added.');
     }
 
+    public function updateCapacity(Request $request, int $dining_table_id): RedirectResponse
+    {
+        $this->authorizeOwner($request);
+        $data = $request->validate([
+            'new_seating_capacity' => ['required', 'integer', 'min:1', 'max:65535'],
+        ]);
+        $capacity = (int) $data['new_seating_capacity'];
+
+        DB::transaction(function () use ($dining_table_id, $capacity): void {
+            $table = DB::table('dining_tables')->where('dining_table_id', $dining_table_id)
+                ->lockForUpdate()->first(['dining_table_id']);
+            abort_if($table === null, 404);
+
+            $seatedParty = DB::table('dine_in_bookings')
+                ->where('dining_table_id', $dining_table_id)
+                ->where('status', 'SEATED')
+                ->lockForUpdate()->first(['party_size']);
+
+            if ($seatedParty !== null && $capacity < $seatedParty->party_size) {
+                throw ValidationException::withMessages([
+                    'new_seating_capacity' => 'Seating capacity cannot be smaller than the seated party.',
+                ]);
+            }
+
+            DB::table('dining_tables')->where('dining_table_id', $dining_table_id)
+                ->update(['seating_capacity' => $capacity, 'updated_at' => now()]);
+        }, 3);
+
+        return redirect()->route('owner.dining-tables')->with('status', 'Seating capacity updated.');
+    }
+
     public function updateStatus(Request $request, int $dining_table_id): RedirectResponse
     {
         $owner = $this->authorizeOwner($request);

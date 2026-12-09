@@ -268,7 +268,9 @@ class OwnerOrderDetailsTest extends TestCase
 
         $this->get($detailsUrl)
             ->assertOk()
-            ->assertSee('Recorded supplier purchase: Tied Demo Supplier')
+            ->assertSee('Awaiting stock')
+            ->assertSeeInOrder(['Purchase details', 'Tied Demo Supplier'])
+            ->assertDontSee('Recorded supplier purchase:')
             ->assertSee('quantity 5')
             ->assertSee('agreed unit cost Rs. 40.00')
             ->assertDontSee('Record purchase with Tied Demo Supplier');
@@ -499,7 +501,8 @@ class OwnerOrderDetailsTest extends TestCase
 
         $this->get($detailsUrl)
             ->assertOk()
-            ->assertSee('Received at Demo Receiving Outlet')
+            ->assertSee('5 units received')
+            ->assertSeeInOrder(['Purchase details', 'Received at Demo Receiving Outlet'])
             ->assertSee('quantity 5')
             ->assertSee('expiry date 2027-01-15')
             ->assertDontSee('Receive stock');
@@ -650,7 +653,7 @@ class OwnerOrderDetailsTest extends TestCase
             ->assertSee('CONFIRMED')
             ->assertSee('Confirmation Outlet')
             ->assertSee('Reserved quantity')
-            ->assertSee('<td>5</td>', false)
+            ->assertSee('<dt>Reserved quantity</dt><dd>5</dd>', false)
             ->assertDontSee('Confirm order and reserve stock');
     }
 
@@ -1270,7 +1273,7 @@ class OwnerOrderDetailsTest extends TestCase
         $this->get($detailsUrl)
             ->assertOk()
             ->assertSee('CANCELLED')
-            ->assertSee('<td>0</td>', false)
+            ->assertSee('<dt>Reserved quantity</dt><dd>0</dd>', false)
             ->assertDontSee('Cancel order')
             ->assertDontSee('Mark as fulfilled');
     }

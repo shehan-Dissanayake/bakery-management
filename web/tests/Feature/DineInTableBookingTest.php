@@ -30,8 +30,7 @@ class DineInTableBookingTest extends TestCase
         $this->get(route('dine-in.bookings'))
             ->assertRedirect(route('login'));
         $this->get(route('staff.login'))
-            ->assertOk()
-            ->assertSee('Outlet staff sign in');
+            ->assertRedirect(route('login'));
         $this->post(route('staff.login.store'), [
             'email' => $firstStaff->email,
             'password' => 'test-password-123',
@@ -235,7 +234,17 @@ class DineInTableBookingTest extends TestCase
         $this->assertSame('SEATED', $currentBooking->status);
         $this->assertSame($tableId, (int) $currentBooking->dining_table_id);
 
-        $this->from(route('dine-in.bookings', ['outlet_id' => $outletId]))
+        $capacityRoute = route('owner.dining-tables.capacity', $tableId);
+        $this->patch($capacityRoute, ['new_seating_capacity' => 6])->assertForbidden();
+        $this->actingAs($owner)->from(route('owner.dining-tables'))
+            ->patch($capacityRoute, ['new_seating_capacity' => 1])
+            ->assertSessionHasErrors('new_seating_capacity');
+        $this->patch($capacityRoute, ['new_seating_capacity' => 6])
+            ->assertRedirect(route('owner.dining-tables'))
+            ->assertSessionHas('status', 'Seating capacity updated.');
+        $this->assertDatabaseHas('dining_tables', ['dining_table_id' => $tableId, 'seating_capacity' => 6]);
+
+        $this->actingAs($staff)->from(route('dine-in.bookings', ['outlet_id' => $outletId]))
             ->post(route('dine-in.bookings.complete', ['booking_id' => $waitingBookingId]), [
                 'outlet_id' => $outletId,
             ])

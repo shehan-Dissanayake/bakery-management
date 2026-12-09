@@ -42,7 +42,7 @@
                        href="{{ route('owner.catalog') }}" @if (request()->routeIs('owner.catalog*')) aria-current="page" @endif>
                         Catalog
                     </a>
-                    <a @class(['portal-nav__link', 'is-active' => request()->routeIs('owner.inventory')])
+                    <a @class(['portal-nav__link', 'is-active' => request()->routeIs('owner.inventory', 'owner.replenishment*')])
                        href="{{ route('owner.inventory') }}" @if (request()->routeIs('owner.inventory')) aria-current="page" @endif>
                         Inventory
                     </a>
@@ -58,6 +58,7 @@
                        href="{{ route('walk-in.checkout') }}" @if (request()->routeIs('walk-in.*')) aria-current="page" @endif>
                         Walk-in checkout
                     </a>
+                    <a class="portal-nav__link" href="{{ route('storefront.home') }}">View storefront</a>
                 </nav>
                 <form class="portal-header__signout portal-header__signout--desktop" method="POST" action="{{ route('owner.logout') }}">
                     @csrf
@@ -73,6 +74,7 @@
                         <a href="{{ route('owner.dining-tables') }}">Dining tables</a>
                         <a href="{{ route('dine-in.bookings') }}">Bookings</a>
                         <a href="{{ route('walk-in.checkout') }}">Walk-in checkout</a>
+                        <a href="{{ route('storefront.home') }}">View storefront</a>
                         <form method="POST" action="{{ route('owner.logout') }}">
                             @csrf
                             <button class="portal-button portal-button--quiet" type="submit">Sign out</button>
@@ -97,6 +99,7 @@
                        href="{{ route('walk-in.checkout') }}" @if (request()->routeIs('walk-in.*')) aria-current="page" @endif>
                         Walk-in checkout
                     </a>
+                    <a class="portal-nav__link" href="{{ route('storefront.home') }}">View storefront</a>
                 </nav>
                 <form class="portal-header__signout portal-header__signout--desktop" method="POST" action="{{ route('staff.logout') }}">
                     @csrf
@@ -109,7 +112,28 @@
                         <a href="{{ route('dine-in.bookings') }}">Bookings</a>
                         <a href="{{ route('staff.inventory') }}">Inventory</a>
                         <a href="{{ route('walk-in.checkout') }}">Walk-in checkout</a>
+                        <a href="{{ route('storefront.home') }}">View storefront</a>
                         <form method="POST" action="{{ route('staff.logout') }}">
+                            @csrf
+                            <button class="portal-button portal-button--quiet" type="submit">Sign out</button>
+                        </form>
+                    </nav>
+                </details>
+            @elseif ($currentUser?->role === 'SUPPLIER')
+                <nav class="portal-nav" aria-label="Supplier navigation">
+                    <a class="portal-nav__link" href="{{ route('supplier.offers') }}" @if (request()->routeIs('supplier.offers')) aria-current="page" @endif>Offers</a>
+                    <a class="portal-nav__link" href="{{ route('supplier.purchases') }}" @if (request()->routeIs('supplier.purchases')) aria-current="page" @endif>Purchase history</a>
+                </nav>
+                <form class="portal-header__signout portal-header__signout--desktop" method="POST" action="{{ route('supplier.logout') }}">
+                    @csrf
+                    <button class="portal-button portal-button--quiet" type="submit">Sign out</button>
+                </form>
+                <details class="portal-mobile-nav">
+                    <summary aria-label="Open supplier navigation">Menu</summary>
+                    <nav class="portal-mobile-nav__panel" aria-label="Supplier navigation">
+                        <a href="{{ route('supplier.offers') }}">Offers</a>
+                        <a href="{{ route('supplier.purchases') }}">Purchase history</a>
+                        <form method="POST" action="{{ route('supplier.logout') }}">
                             @csrf
                             <button class="portal-button portal-button--quiet" type="submit">Sign out</button>
                         </form>

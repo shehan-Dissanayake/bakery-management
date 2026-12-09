@@ -19,8 +19,7 @@ class SupplierOfferSubmissionTest extends TestCase
         $this->createStoredSupplierUser($supplierId, 'supplier@example.test', 'supplier-test-password');
 
         $this->get(route('supplier.login'))
-            ->assertOk()
-            ->assertSee('Supplier sign-in');
+            ->assertRedirect(route('login'));
 
         $this->post(route('supplier.login.store'), [
             'email' => 'SUPPLIER@example.test',
@@ -150,6 +149,62 @@ class SupplierOfferSubmissionTest extends TestCase
             ->assertSessionHasErrors('variant_id');
 
         $this->assertSame(0, DB::table('supplier_offers')->count());
+    }
+
+    public function test_supplier_purchase_history_shows_recorded_cost_and_receipts_only_for_its_business(): void
+    {
+        $this->withoutVite();
+        $this->createSchema();
+        Schema::create('outlets', function (Blueprint $table): void {
+            $table->id('outlet_id');
+            $table->string('outlet_name');
+        });
+        Schema::create('stock_batches', function (Blueprint $table): void {
+            $table->id('batch_id');
+            $table->unsignedBigInteger('purchase_line_id');
+            $table->unsignedInteger('quantity_received');
+        });
+
+        $supplier = $this->createSupplier('Bakery Supplier');
+        $otherSupplier = $this->createSupplier('Other Supplier');
+        $outlet = DB::table('outlets')->insertGetId(['outlet_name' => 'Central Outlet'], 'outlet_id');
+
+        foreach ([$supplier => 'Plain Bun', $otherSupplier => 'Private Loaf'] as $supplierId => $product) {
+            $offer = $this->createOffer($supplierId, $this->createCatalogVariant($product, '60.000'), '50.00');
+            $purchase = DB::table('purchases')->insertGetId([
+                'supplier_id' => $supplierId,
+                'receiving_outlet_id' => $outlet,
+                'recorded_by' => 1,
+                'purchased_at' => now(),
+            ], 'purchase_id');
+            $line = DB::table('purchase_lines')->insertGetId([
+                'purchase_id' => $purchase,
+                'offer_id' => $offer,
+                'quantity_ordered' => 4,
+                'agreed_unit_cost' => '32.50',
+            ], 'purchase_line_id');
+            DB::table('stock_batches')->insert(['purchase_line_id' => $line, 'quantity_received' => 2]);
+        }
+
+        $url = route('supplier.purchases', ['supplier_id' => $otherSupplier]);
+        $this->get($url)->assertRedirect(route('supplier.login'));
+        $this->actingAs($this->owner())->get($url)->assertForbidden();
+        $this->actingAs($this->supplierUser($supplier, false))->get($url)->assertForbidden();
+        $inactiveSupplier = $this->createSupplier('Inactive Supplier', false);
+        $this->actingAs($this->supplierUser($inactiveSupplier))->get($url)->assertForbidden();
+        $this->actingAs($this->supplierUser($supplier))->get($url)
+            ->assertOk()
+            ->assertSee('Plain Bun')
+            ->assertSee('Central Outlet')
+            ->assertSee('Rs. 32.50')
+            ->assertSee('2 of 4')
+            ->assertDontSee('Private Loaf');
+
+        $this->actingAs($this->supplierUser($otherSupplier))
+            ->get(route('supplier.purchases', ['supplier_id' => $supplier]))
+            ->assertOk()
+            ->assertSee('Private Loaf')
+            ->assertDontSee('Plain Bun');
     }
 
     private function owner(): User

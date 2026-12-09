@@ -25,6 +25,7 @@ class SupplierOfferController extends Controller
                 'own_offer.offer_id as own_offer_id',
                 'own_offer.unit_cost as own_unit_cost',
                 'own_offer.is_active as own_offer_is_active',
+                'own_offer.updated_at as own_offer_updated_at',
             ])
             ->orderBy('p.name')
             ->orderBy('v.weight_grams')
@@ -46,6 +47,35 @@ class SupplierOfferController extends Controller
             'supplier' => $supplier,
             'variants' => $variants,
         ]);
+    }
+
+    public function purchases(Request $request): View
+    {
+        $supplier = $this->activeSupplier($request);
+
+        $purchases = DB::table('purchases as pu')
+            ->join('purchase_lines as pl', 'pl.purchase_id', '=', 'pu.purchase_id')
+            ->join('supplier_offers as so', 'so.offer_id', '=', 'pl.offer_id')
+            ->join('product_variants as v', 'v.variant_id', '=', 'so.variant_id')
+            ->join('products as p', 'p.product_id', '=', 'v.product_id')
+            ->leftJoin('outlets as o', 'o.outlet_id', '=', 'pu.receiving_outlet_id')
+            ->where('pu.supplier_id', $supplier->supplier_id)
+            ->where('so.supplier_id', $supplier->supplier_id)
+            ->select([
+                'pu.purchase_id', 'pu.purchased_at', 'o.outlet_name', 'p.name as product_name',
+                'v.weight_grams', 'pl.quantity_ordered', 'pl.agreed_unit_cost',
+            ])
+            ->selectSub(
+                DB::table('stock_batches')
+                    ->whereColumn('purchase_line_id', 'pl.purchase_line_id')
+                    ->selectRaw('COALESCE(SUM(quantity_received), 0)'),
+                'quantity_received',
+            )
+            ->orderByDesc('pu.purchased_at')
+            ->orderByDesc('pl.purchase_line_id')
+            ->paginate(20);
+
+        return view('supplier.purchases', compact('supplier', 'purchases'));
     }
 
     public function store(Request $request): RedirectResponse
@@ -93,7 +123,7 @@ class SupplierOfferController extends Controller
         $supplier = DB::table('suppliers')
             ->where('supplier_id', $user->supplier_id)
             ->where('is_active', true)
-            ->first(['supplier_id', 'name']);
+            ->first(['supplier_id', 'name', 'contact_phone']);
 
         abort_unless($supplier !== null, 403);
 
