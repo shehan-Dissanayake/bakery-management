@@ -1,6 +1,7 @@
 @php($currentUser = auth()->user())
 @php($isOwner = $currentUser?->role === 'BUSINESS_OWNER')
 @php($isOutletStaff = $currentUser?->role === 'OUTLET_STAFF')
+@php($isSupplierSignIn = request()->routeIs('supplier.login'))
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -17,7 +18,7 @@
     <a class="portal-skip-link" href="#portal-main">Skip to content</a>
     <header class="portal-header">
         <div class="portal-header__inner">
-            <a class="portal-brand" href="{{ $isOwner ? route('owner.orders') : ($isOutletStaff ? route('staff.dashboard') : route('storefront.home')) }}">
+            <a class="portal-brand" href="{{ $isSupplierSignIn ? route('supplier.login') : ($isOwner ? route('owner.orders') : ($isOutletStaff ? route('staff.dashboard') : route('storefront.home'))) }}">
                 <span class="portal-brand__mark" aria-hidden="true">f.</span>
                 <span>
                     <strong>The Flour Room</strong>
@@ -25,7 +26,9 @@
                 </span>
             </a>
 
-            @if ($isOwner)
+            @if ($isSupplierSignIn)
+                <span class="portal-header__context">Supplier portal</span>
+            @elseif ($isOwner)
                 <nav class="portal-nav" aria-label="Owner navigation">
                     <a @class(['portal-nav__link', 'is-active' => request()->routeIs('owner.orders', 'owner.orders.show')])
                        href="{{ route('owner.orders') }}" @if (request()->routeIs('owner.orders', 'owner.orders.show')) aria-current="page" @endif>

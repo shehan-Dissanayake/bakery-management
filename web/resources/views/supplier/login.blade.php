@@ -1,41 +1,29 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Supplier sign-in</title>
-</head>
-<body>
-    <main>
-        <h1>Supplier sign-in</h1>
+@extends('layouts.internal')
 
-        @if ($errors->any())
-            <ul role="alert">
-                @foreach ($errors->all() as $error)
-                    <li>{{ $error }}</li>
-                @endforeach
-            </ul>
-        @endif
+@section('title', 'Supplier sign-in')
+@section('page-title', 'Supplier sign-in')
+@section('page-description', 'Sign in to submit and manage your offers.')
 
-        <form method="POST" action="{{ route('supplier.login.store') }}">
+@section('content')
+    <section class="portal-login-card" aria-label="Supplier sign-in">
+        <form class="portal-form" method="POST" action="{{ route('supplier.login.store') }}">
             @csrf
 
-            <p>
+            <div class="portal-field">
                 <label for="email">Email</label>
-                <input id="email" name="email" type="email"
-                       value="{{ old('email') }}" autocomplete="username" required>
-            </p>
+                <input id="email" name="email" type="email" value="{{ old('email') }}"
+                       autocomplete="username" required>
+                @error('email') <span class="portal-field__error">{{ $message }}</span> @enderror
+            </div>
 
-            <p>
+            <div class="portal-field">
                 <label for="password">Password</label>
                 <input id="password" name="password" type="password"
                        autocomplete="current-password" required>
-            </p>
+                @error('password') <span class="portal-field__error">{{ $message }}</span> @enderror
+            </div>
 
-            <button type="submit">Sign in</button>
+            <button class="portal-button" type="submit">Sign in</button>
         </form>
-
-        <p><a href="{{ route('login') }}">Owner sign-in</a></p>
-    </main>
-</body>
-</html>
+    </section>
+@endsection
