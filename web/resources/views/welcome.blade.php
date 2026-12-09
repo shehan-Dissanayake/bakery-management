@@ -53,42 +53,43 @@
     </header>
 
     <main id="main-content">
-        <section class="hero" aria-labelledby="hero-title">
-            <div class="hero-copy">
-                <p class="eyebrow hero-eyebrow"><span class="eyebrow-dot"></span> A little warmth from the bakery</p>
-                <h1 id="hero-title">
-                    <span class="headline-line"><span>Something warm</span></span>
-                    <span class="headline-line"><span>is <em>waiting.</em></span></span>
-                </h1>
-                <p class="hero-description">Find a fresh favourite, take the long way round, and bring something good to the table.</p>
-                <a class="button button-dark hero-cta" href="{{ route('catalog.index') }}">
-                    Browse the menu <span class="button-arrow" aria-hidden="true">↗</span>
-                </a>
-                <a class="hero-scroll" href="#from-the-bakery">
-                    <span class="scroll-line" aria-hidden="true"></span>
-                    <span>Take a look around</span>
-                </a>
-            </div>
-
-            <figure class="hero-visual">
-                <div class="hero-photo-frame">
-                    <img
-                        class="hero-photo"
-                        src="https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&amp;fit=crop&amp;w=1440&amp;q=84"
-                        alt="Golden loaves and fresh bread arranged on a bakery counter"
-                        width="1440"
-                        height="1720"
-                        fetchpriority="high"
-                    >
+        <section class="hero" aria-labelledby="hero-title" data-hero>
+            <div class="hero-stage">
+                <div class="hero-copy">
+                    <p class="eyebrow"><span class="eyebrow-dot"></span> A little warmth from the bakery</p>
+                    <h1 id="hero-title">Something warm<br>is <em>waiting.</em></h1>
+                    <p class="hero-description">Find a fresh favourite, take the long way round, and bring something good to the table.</p>
+                    <a class="button button-dark hero-cta" href="{{ route('catalog.index') }}">
+                        Browse the menu <span class="button-arrow" aria-hidden="true">↗</span>
+                    </a>
+                    <a class="hero-scroll" href="#from-the-bakery">Take a look around</a>
                 </div>
-                <figcaption class="hero-photo-note">
-                    <span class="note-spark" aria-hidden="true">✳</span>
-                    <span>Made for the<br>moments in between</span>
-                </figcaption>
-                <span class="hero-photo-index" aria-hidden="true">01 / 03</span>
-            </figure>
 
-            <span class="hero-side-note" aria-hidden="true">BAKED WITH A LITTLE MORE TIME</span>
+                <div class="hero-collage">
+                    <img class="hero-card hero-card--bread" src="{{ asset('flour-room-hero/bread-basket.webp') }}"
+                         alt="Assorted sourdough loaves in a bakery basket" width="760" height="900" fetchpriority="high">
+                    <img class="hero-card hero-card--rolls" src="{{ asset('flour-room-hero/cinnamon-rolls.webp') }}"
+                         alt="Freshly baked cinnamon rolls" width="690" height="580" decoding="async">
+                    <img class="hero-card hero-card--detail" src="{{ asset('flour-room-hero/croissant-detail.webp') }}"
+                         alt="Golden croissant layers topped with sesame seeds" width="880" height="660" decoding="async">
+                    <img class="hero-card hero-card--crust" src="{{ asset('flour-room-hero/sourdough-crust.webp') }}"
+                         alt="" width="620" height="460" loading="lazy" decoding="async">
+                    <img class="hero-card hero-card--baker" src="{{ asset('flour-room-hero/baker-at-work.webp') }}"
+                         alt="A baker shaping dough on a workbench" width="900" height="1260" loading="lazy" decoding="async">
+                </div>
+            </div>
+        </section>
+
+        <section class="hero-finale" aria-labelledby="quality-title" data-hero-slideshow>
+            <h2 id="quality-title">High Quality Standards</h2>
+            <div class="hero-finale-photos">
+                <img src="{{ asset('flour-room-hero/croissant-finale.webp') }}"
+                     alt="A golden butter croissant" width="1000" height="660" loading="lazy" decoding="async">
+                <img src="{{ asset('flour-room-hero/pastry-finale.webp') }}"
+                     alt="A single golden pastry with delicate layers" width="1440" height="960" loading="lazy" decoding="async" hidden>
+                <img src="{{ asset('flour-room-hero/plated-pastry.webp') }}"
+                     alt="A glossy baked croissant on a white plate" width="1000" height="660" loading="lazy" decoding="async" hidden>
+            </div>
         </section>
 
         <section class="editorial-section" id="from-the-bakery" aria-labelledby="bakery-title">
