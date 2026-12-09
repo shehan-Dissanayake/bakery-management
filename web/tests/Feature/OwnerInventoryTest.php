@@ -6,6 +6,7 @@ use App\Models\User;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class OwnerInventoryTest extends TestCase
@@ -123,6 +124,70 @@ class OwnerInventoryTest extends TestCase
 
                 return true;
             });
+    }
+
+    public function test_adjustments_are_scoped_audited_and_protect_reserved_stock(): void
+    {
+        $this->withoutVite();
+        $fixture = $this->inventoryFixture();
+        Schema::create('users', function (Blueprint $table) {
+            $table->id('user_id');
+            $table->string('email');
+        });
+        (require database_path('migrations/2026_12_09_000001_create_stock_adjustments.php'))->up();
+
+        $staff = new User;
+        $staff->forceFill([
+            'user_id' => 20,
+            'role' => 'OUTLET_STAFF',
+            'outlet_id' => $fixture['central_outlet_id'],
+            'is_active' => true,
+        ]);
+        DB::table('users')->insert([
+            ['user_id' => 1, 'email' => 'owner@example.test'],
+            ['user_id' => 20, 'email' => 'staff@example.test'],
+        ]);
+
+        $batch = $fixture['today_batch_id'];
+        $page = route('inventory.adjustment.show', $batch);
+        $save = route('inventory.adjustment.store', $batch);
+        $adjustment = ['quantity_change' => -2, 'reason' => 'Damaged buns', 'request_key' => (string) Str::uuid()];
+
+        $this->get($page)->assertRedirect(route('login'));
+        $this->actingAs($staff)->get($page)->assertOk();
+        $otherBatch = DB::table('stock_batches')->max('batch_id');
+        $this->get(route('inventory.adjustment.show', $otherBatch))->assertNotFound();
+        $this->post(route('inventory.adjustment.store', $otherBatch), $adjustment)->assertNotFound();
+        $this->post($save, $adjustment)->assertRedirect($page);
+        $this->post($save, $adjustment)->assertRedirect($page);
+
+        $this->assertDatabaseCount('stock_adjustments', 1);
+        $this->assertDatabaseHas('stock_adjustments', [
+            'batch_id' => $batch,
+            'outlet_id' => $fixture['central_outlet_id'],
+            'performed_by' => 20,
+            'quantity_before' => 10,
+            'quantity_after' => 8,
+            'quantity_change' => -2,
+            'reason' => 'Damaged buns',
+        ]);
+        $this->get($page)->assertSee('Damaged buns');
+
+        $this->from($page)->post($save, [
+            ...$adjustment,
+            'quantity_change' => -6,
+            'request_key' => (string) Str::uuid(),
+        ])->assertSessionHasErrors('quantity_change');
+        $this->assertDatabaseCount('stock_adjustments', 1);
+        $this->assertDatabaseHas('stock_batches', ['batch_id' => $batch, 'quantity_remaining' => 8]);
+
+        $this->actingAs($this->owner())->post($save, [
+            'quantity_change' => 1,
+            'reason' => 'Stock count correction',
+            'request_key' => (string) Str::uuid(),
+        ])->assertRedirect($page);
+        $this->assertDatabaseHas('stock_batches', ['batch_id' => $batch, 'quantity_remaining' => 9]);
+        $this->assertDatabaseHas('stock_reservations', ['batch_id' => $batch, 'status' => 'ACTIVE', 'quantity_reserved' => 3]);
     }
 
     private function owner(): User

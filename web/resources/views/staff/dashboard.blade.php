@@ -12,13 +12,13 @@
                 <span class="portal-outlet-banner__label">Your assigned outlet</span>
                 <strong>{{ $outlet->outlet_name }}</strong>
             </div>
-            <p class="portal-outlet-banner__note">Your account is scoped to this outlet. Inventory is read-only here.</p>
+            <p class="portal-outlet-banner__note">Your account is scoped to this outlet.</p>
         </section>
 
         <nav class="portal-quick-links" aria-label="Outlet staff tasks">
             <a class="portal-quick-link" href="{{ route('dine-in.bookings') }}">
                 <strong>Dine-in bookings</strong>
-                <span>Look up walk-in customers, seat a party, and complete visits →</span>
+                <span>Look up walk-in customers, seat guests, and complete visits →</span>
             </a>
             <a class="portal-quick-link" href="{{ route('staff.inventory') }}">
                 <strong>View inventory</strong>

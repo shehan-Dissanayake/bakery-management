@@ -12,6 +12,7 @@ use App\Http\Controllers\OwnerInventoryController;
 use App\Http\Controllers\OwnerPosSaleImportController;
 use App\Http\Controllers\OwnerSessionController;
 use App\Http\Controllers\OwnerUserManagementController;
+use App\Http\Controllers\StockAdjustmentController;
 use App\Http\Controllers\StorefrontHomeController;
 use App\Http\Controllers\SupplierOfferController;
 use App\Http\Controllers\SupplierSessionController;
@@ -258,3 +259,12 @@ if (app()->environment('local')) {
         return view('owner.orders-preview', ['orders' => $orders]);
     });
 }
+
+Route::middleware('auth')->group(function () {
+    Route::get('/inventory/batches/{batch}/adjust', [StockAdjustmentController::class, 'show'])
+        ->whereNumber('batch')
+        ->name('inventory.adjustment.show');
+    Route::post('/inventory/batches/{batch}/adjust', [StockAdjustmentController::class, 'store'])
+        ->whereNumber('batch')
+        ->name('inventory.adjustment.store');
+});

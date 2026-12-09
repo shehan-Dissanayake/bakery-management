@@ -3,7 +3,7 @@
 @section('title', $outlet->outlet_name.' inventory')
 @section('page-eyebrow', 'Outlet staff workspace')
 @section('page-title', $outlet->outlet_name.' inventory')
-@section('page-description', 'Read-only stock information for your assigned outlet.')
+@section('page-description', 'View and adjust batches at your assigned outlet.')
 
 @section('content')
     <div class="portal-stack">
@@ -12,7 +12,7 @@
                 <span class="portal-outlet-banner__label">Assigned outlet</span>
                 <strong>{{ $outlet->outlet_name }}</strong>
             </div>
-            <p class="portal-outlet-banner__note">Purchasing and stock adjustments are managed by the owner.</p>
+            <p class="portal-outlet-banner__note">Purchasing is managed by the owner.</p>
         </section>
 
         @if ($inventoryByOutlet->isEmpty())
@@ -63,6 +63,7 @@
                                             <th scope="col">On hand</th>
                                             <th scope="col">Reserved</th>
                                             <th scope="col">Available</th>
+                                            <th scope="col">Actions</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -73,6 +74,11 @@
                                                 <td>{{ $batch->on_hand_quantity }}</td>
                                                 <td>{{ $batch->active_reserved_quantity }}</td>
                                                 <td><strong>{{ $batch->available_quantity }}</strong></td>
+                                                <td>
+                                                    @if ($batch->outlet_is_active)
+                                                        <a href="{{ route('inventory.adjustment.show', $batch->batch_id) }}">Adjust stock</a>
+                                                    @endif
+                                                </td>
                                             </tr>
                                         @endforeach
                                     </tbody>

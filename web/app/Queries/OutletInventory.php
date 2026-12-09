@@ -28,6 +28,7 @@ class OutletInventory
             ->select([
                 'o.outlet_id',
                 'o.outlet_name',
+                'o.is_active as outlet_is_active',
                 'pv.variant_id',
                 'p.name as product_name',
                 'pv.weight_grams',
