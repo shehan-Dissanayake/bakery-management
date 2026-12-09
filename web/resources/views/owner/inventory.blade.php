@@ -1,14 +1,10 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Outlet inventory</title>
-</head>
-<body>
-    <main>
-        <h1>Outlet inventory</h1>
+@extends('layouts.internal')
 
+@section('title', 'Outlet inventory')
+@section('page-title', 'Outlet inventory')
+
+@section('content')
+    <section class="portal-panel">
         <form method="GET" action="{{ route('owner.inventory') }}">
             <label>
                 Outlet
@@ -45,28 +41,36 @@
                                 available to sell: {{ $variant->available_quantity }}
                             </p>
 
-                            <table>
-                                <thead>
-                                    <tr>
-                                        <th scope="col">Batch ID</th>
-                                        <th scope="col">Expiry date</th>
-                                        <th scope="col">On hand</th>
-                                        <th scope="col">Actively reserved</th>
-                                        <th scope="col">Available to sell</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    @foreach ($variant->batches as $batch)
+                            <div class="portal-table-wrap">
+                                <table class="portal-table">
+                                    <thead>
                                         <tr>
-                                            <td>{{ $batch->batch_id }}</td>
-                                            <td>{{ $batch->expiry_date }}</td>
-                                            <td>{{ $batch->on_hand_quantity }}</td>
-                                            <td>{{ $batch->active_reserved_quantity }}</td>
-                                            <td>{{ $batch->available_quantity }}</td>
+                                            <th scope="col">Batch ID</th>
+                                            <th scope="col">Expiry date</th>
+                                            <th scope="col">On hand</th>
+                                            <th scope="col">Actively reserved</th>
+                                            <th scope="col">Available to sell</th>
+                                            <th scope="col">Actions</th>
                                         </tr>
-                                    @endforeach
-                                </tbody>
-                            </table>
+                                    </thead>
+                                    <tbody>
+                                        @foreach ($variant->batches as $batch)
+                                            <tr>
+                                                <td>{{ $batch->batch_id }}</td>
+                                                <td>{{ $batch->expiry_date }}</td>
+                                                <td>{{ $batch->on_hand_quantity }}</td>
+                                                <td>{{ $batch->active_reserved_quantity }}</td>
+                                                <td>{{ $batch->available_quantity }}</td>
+                                                <td>
+                                                    @if ($batch->outlet_is_active)
+                                                        <a href="{{ route('inventory.adjustment.show', $batch->batch_id) }}">Adjust stock</a>
+                                                    @endif
+                                                </td>
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table>
+                            </div>
                         </section>
                     @endforeach
                 </section>
@@ -74,6 +78,5 @@
         @endif
 
         <p><a href="{{ route('owner.orders') }}">Back to customer orders</a></p>
-    </main>
-</body>
-</html>
+    </section>
+@endsection
