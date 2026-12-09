@@ -23,7 +23,7 @@
             @endif
         </form>
 
-        <p><a href="{{ route('owner.replenishment') }}">Record outlet replenishment</a></p>
+        <div><a class="portal-button" href="{{ route('owner.replenishment') }}">Outlet replenishment</a></div>
 
         @if ($inventoryByOutlet->isEmpty())
             <p>No inventory batches found.</p>

@@ -59,6 +59,7 @@ class OwnerReplenishmentTest extends TestCase
 
         $this->get(route('owner.replenishment'))
             ->assertOk()
+            ->assertSee('name="purchase_selection"', false)
             ->assertSee('Plain Bun')
             ->assertSee('Lowest Active Supplier')
             ->assertDontSee('Higher Cost Supplier')
@@ -79,9 +80,7 @@ class OwnerReplenishmentTest extends TestCase
         $this->from(route('owner.replenishment'))
             ->post(route('owner.replenishment.store'), [
                 'outlet_id' => $fixture['outlet_id'],
-                'variant_id' => $fixture['variant_id'],
-                'offer_id' => $fixture['lowest_offer_id'],
-                'displayed_unit_cost' => '40.00',
+                'purchase_selection' => $fixture['variant_id'].':'.$fixture['lowest_offer_id'].':40.00',
                 'quantity' => 7,
             ])
             ->assertRedirect(route('owner.replenishment'))

@@ -10,6 +10,59 @@ use Tests\TestCase;
 
 class OwnerCatalogManagementTest extends TestCase
 {
+    public function test_owner_can_hide_and_restore_a_product_without_changing_its_catalog_records(): void
+    {
+        $this->createSchema();
+        $product = $this->createProduct('Hideable bun');
+        $variant = $this->createVariant($product, '60.000', 'HIDE-BUN', '50.00');
+        $visibility = route('owner.catalog.products.menu', $product);
+
+        $this->actingAs($this->user('SUPPLIER', true))
+            ->patch($visibility, ['is_on_menu' => false])->assertForbidden();
+
+        $this->actingAs($this->owner())->patch($visibility, ['is_on_menu' => false])
+            ->assertRedirect(route('owner.catalog'));
+        $this->get(route('catalog.index'))->assertOk()->assertDontSee('Hideable bun');
+        $this->get(route('storefront.home'))->assertOk()->assertDontSee('Hideable bun');
+        $this->post(route('catalog.cart.add'), ['variant_id' => $variant, 'quantity' => 1])
+            ->assertSessionHasErrors('variant_id');
+        $this->get(route('owner.catalog'))->assertOk()->assertSee('Hideable bun')->assertSee('Show on menu');
+        $this->assertDatabaseHas('products', ['product_id' => $product, 'is_active' => true, 'is_on_menu' => false]);
+        $this->assertDatabaseHas('retail_prices', ['variant_id' => $variant, 'unit_price' => 50]);
+
+        $this->patch($visibility, ['is_on_menu' => true])->assertRedirect(route('owner.catalog'));
+        $this->get(route('catalog.index'))->assertOk()->assertSee('Hideable bun');
+    }
+
+    public function test_delete_removes_an_unused_product_but_preserves_products_linked_to_orders(): void
+    {
+        $this->createSchema();
+        $unused = $this->createProduct('Unused bun');
+        $unusedVariant = $this->createVariant($unused, '60.000', 'UNUSED-BUN', '50.00');
+        $ordered = $this->createProduct('Ordered bun');
+        $orderedVariant = $this->createVariant($ordered, '60.000', 'ORDERED-BUN', '65.00');
+        DB::table('customer_order_lines')->insert([
+            'order_id' => 1,
+            'variant_id' => $orderedVariant,
+            'quantity_ordered' => 2,
+            'selling_unit_price' => 65,
+        ]);
+
+        $this->actingAs($this->user('SUPPLIER', true))
+            ->delete(route('owner.catalog.products.destroy', $unused))->assertForbidden();
+        $this->actingAs($this->owner())->delete(route('owner.catalog.products.destroy', $unused))
+            ->assertRedirect(route('owner.catalog'))->assertSessionHas('status', 'Product deleted.');
+        $this->assertDatabaseMissing('products', ['product_id' => $unused]);
+        $this->assertDatabaseMissing('product_variants', ['variant_id' => $unusedVariant]);
+        $this->assertDatabaseMissing('retail_prices', ['variant_id' => $unusedVariant]);
+
+        $this->delete(route('owner.catalog.products.destroy', $ordered))
+            ->assertRedirect(route('owner.catalog'))->assertSessionHasErrors('product');
+        $this->assertDatabaseHas('products', ['product_id' => $ordered]);
+        $this->assertDatabaseHas('customer_order_lines', ['variant_id' => $orderedVariant]);
+        $this->assertDatabaseHas('retail_prices', ['variant_id' => $orderedVariant, 'unit_price' => 65]);
+    }
+
     public function test_catalog_management_is_only_available_to_active_business_owners(): void
     {
         $this->createSchema();
@@ -269,6 +322,8 @@ class OwnerCatalogManagementTest extends TestCase
             $table->boolean('is_active')->default(true);
         });
 
+        (require database_path('migrations/2026_12_09_000002_add_menu_visibility_to_products.php'))->up();
+
         Schema::create('product_variants', function (Blueprint $table) {
             $table->bigIncrements('variant_id');
             $table->unsignedBigInteger('product_id');
@@ -289,7 +344,7 @@ class OwnerCatalogManagementTest extends TestCase
         Schema::create('customer_order_lines', function (Blueprint $table) {
             $table->bigIncrements('order_line_id');
             $table->unsignedBigInteger('order_id');
-            $table->unsignedBigInteger('variant_id');
+            $table->foreignId('variant_id')->constrained('product_variants', 'variant_id')->restrictOnDelete();
             $table->unsignedInteger('quantity_ordered');
             $table->decimal('selling_unit_price', 12, 2);
         });

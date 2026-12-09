@@ -67,7 +67,24 @@
                                 <tr>
                                     <td>{{ $table->outlet_name }}</td>
                                     <td>{{ $table->table_label }}</td>
-                                    <td>{{ $table->seating_capacity }}</td>
+                                    <td>
+                                        <strong>{{ $table->seating_capacity }}</strong>
+                                        <details class="portal-space-top" @if ((string) old('editing_table') === (string) $table->dining_table_id && $errors->has('new_seating_capacity')) open @endif>
+                                            <summary class="portal-button portal-button--quiet">Edit seats</summary>
+                                            <form class="portal-form--space-top" method="POST" action="{{ route('owner.dining-tables.capacity', $table->dining_table_id) }}">
+                                                @csrf
+                                                @method('PATCH')
+                                                <input type="hidden" name="editing_table" value="{{ $table->dining_table_id }}">
+                                                <div class="portal-field">
+                                                    <label for="seats-{{ $table->dining_table_id }}">Seats for {{ $table->table_label }}</label>
+                                                    <input id="seats-{{ $table->dining_table_id }}" type="number" name="new_seating_capacity"
+                                                           min="1" max="65535" required
+                                                           value="{{ (string) old('editing_table') === (string) $table->dining_table_id ? old('new_seating_capacity') : $table->seating_capacity }}">
+                                                </div>
+                                                <button class="portal-button" type="submit">Save seats</button>
+                                            </form>
+                                        </details>
+                                    </td>
                                     <td>
                                         <span @class(['portal-status', 'portal-status--active' => $table->is_active, 'portal-status--inactive' => ! $table->is_active])>
                                             {{ $table->is_active ? 'Active' : 'Inactive' }}

@@ -48,6 +48,9 @@ class CustomerProfilesAndAccountsTest extends TestCase
             ->assertSee('Create an account')
             ->assertSee('Sri Lankan mobile number');
         $this->get(route('customer.login'))
+            ->assertRedirect(route('login'));
+
+        $this->get(route('login'))
             ->assertOk()
             ->assertSee('Welcome back');
 
@@ -161,10 +164,10 @@ class CustomerProfilesAndAccountsTest extends TestCase
     {
         $this->createSchema();
 
-        $this->get(route('customer.login'))
+        $this->get(route('login'))
             ->assertOk()
             ->assertSee('Good to')
-            ->assertSee(route('customer.login.store'), false);
+            ->assertSee(route('login.store'), false);
 
         $staff = User::query()->forceCreate([
             'email' => 'counter.staff@bakery.test',
@@ -173,14 +176,6 @@ class CustomerProfilesAndAccountsTest extends TestCase
             'outlet_id' => 1,
             'is_active' => true,
         ]);
-
-        $this->actingAs($staff)
-            ->get(route('customer.login'))
-            ->assertOk()
-            ->assertSee('Return to your portal')
-            ->assertSee(route('staff.dashboard'), false)
-            ->assertSee('Sign out and continue to customer login')
-            ->assertSee(route('staff.logout'), false);
 
         $this->actingAs($staff)
             ->get(route('customer.profile'))
@@ -192,10 +187,10 @@ class CustomerProfilesAndAccountsTest extends TestCase
 
         $this->assertGuest();
 
-        $this->get(route('customer.login'))
+        $this->get(route('login'))
             ->assertOk()
             ->assertSee('Good to')
-            ->assertSee(route('customer.login.store'), false);
+            ->assertSee(route('login.store'), false);
     }
 
     private function createSchema(): void

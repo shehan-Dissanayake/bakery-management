@@ -42,7 +42,7 @@ class StorefrontLandingPageTest extends TestCase
             ->assertSee('href="'.route('customer.login').'"', false)
             ->assertDontSee('href="'.route('staff.login').'"', false)
             ->assertDontSee('href="'.route('supplier.login').'"', false)
-            ->assertDontSee('href="'.route('login').'"', false)
+            ->assertDontSee('href="'.route('owner.login').'"', false)
             ->assertSee('id="dine-with-us"', false);
 
         $this->assertSame(
@@ -69,12 +69,99 @@ class StorefrontLandingPageTest extends TestCase
 
         $this->get(route('catalog.index'))
             ->assertOk()
-            ->assertSee('href="'.route('customer.login').'"', false)
+            ->assertSee('href="'.route('login').'"', false)
             ->assertSee('href="'.route('catalog.index').'"', false)
             ->assertSee('href="'.route('catalog.cart').'"', false)
             ->assertDontSee('href="'.route('staff.login').'"', false)
             ->assertDontSee('href="'.route('supplier.login').'"', false)
-            ->assertDontSee('href="'.route('login').'"', false);
+            ->assertDontSee('href="'.route('owner.login').'"', false);
+    }
+
+    public function test_homepage_navigation_reflects_guest_customer_and_internal_sessions(): void
+    {
+        $this->createCatalogSchema();
+        Schema::create('users', function (Blueprint $table): void {
+            $table->bigIncrements('user_id');
+            $table->string('email', 254)->unique();
+            $table->string('password_hash', 255);
+            $table->string('role');
+            $table->unsignedBigInteger('supplier_id')->nullable();
+            $table->unsignedBigInteger('outlet_id')->nullable();
+            $table->boolean('is_active')->default(true);
+        });
+
+        $this->get(route('storefront.home'))
+            ->assertOk()
+            ->assertSee('Sign in')
+            ->assertSee('href="'.route('login').'"', false)
+            ->assertDontSee('My account')
+            ->assertDontSee('My orders')
+            ->assertDontSee('Return to your portal');
+
+        $customer = \App\Models\User::query()->forceCreate([
+            'email' => 'customer@bakery.test',
+            'password_hash' => \Illuminate\Support\Facades\Hash::make('secret1234'),
+            'role' => 'CUSTOMER',
+            'is_active' => true,
+        ]);
+
+        $this->actingAs($customer)
+            ->get(route('storefront.home'))
+            ->assertOk()
+            ->assertSee('My account')
+            ->assertSee('href="'.route('customer.profile').'"', false)
+            ->assertSee('My orders')
+            ->assertSee('href="'.route('customer.orders').'"', false)
+            ->assertSee('Sign out')
+            ->assertSee('action="'.route('customer.logout').'"', false);
+
+        $owner = \App\Models\User::query()->forceCreate([
+            'email' => 'owner@bakery.test',
+            'password_hash' => \Illuminate\Support\Facades\Hash::make('secret1234'),
+            'role' => 'BUSINESS_OWNER',
+            'is_active' => true,
+        ]);
+
+        $this->actingAs($owner)
+            ->get(route('storefront.home'))
+            ->assertOk()
+            ->assertSee('Return to your portal')
+            ->assertSee('href="'.route('owner.orders').'"', false)
+            ->assertSee('Sign out')
+            ->assertSee('action="'.route('owner.logout').'"', false)
+            ->assertDontSee('My account');
+
+        $staff = \App\Models\User::query()->forceCreate([
+            'email' => 'staff@bakery.test',
+            'password_hash' => \Illuminate\Support\Facades\Hash::make('secret1234'),
+            'role' => 'OUTLET_STAFF',
+            'outlet_id' => 1,
+            'is_active' => true,
+        ]);
+
+        $this->actingAs($staff)
+            ->get(route('storefront.home'))
+            ->assertOk()
+            ->assertSee('Return to your portal')
+            ->assertSee('href="'.route('staff.dashboard').'"', false)
+            ->assertSee('Sign out')
+            ->assertSee('action="'.route('staff.logout').'"', false);
+
+        $supplier = \App\Models\User::query()->forceCreate([
+            'email' => 'supplier@bakery.test',
+            'password_hash' => \Illuminate\Support\Facades\Hash::make('secret1234'),
+            'role' => 'SUPPLIER',
+            'supplier_id' => 1,
+            'is_active' => true,
+        ]);
+
+        $this->actingAs($supplier)
+            ->get(route('storefront.home'))
+            ->assertOk()
+            ->assertSee('Return to your portal')
+            ->assertSee('href="'.route('supplier.offers').'"', false)
+            ->assertSee('Sign out')
+            ->assertSee('action="'.route('supplier.logout').'"', false);
     }
 
     private function createCatalogSchema(): void
@@ -83,6 +170,7 @@ class StorefrontLandingPageTest extends TestCase
             $table->bigIncrements('product_id');
             $table->string('name', 150);
             $table->boolean('is_active');
+            $table->boolean('is_on_menu')->default(true);
         });
 
         Schema::create('product_variants', function (Blueprint $table): void {

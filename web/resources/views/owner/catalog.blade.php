@@ -120,5 +120,62 @@
                 </div>
             @endif
         </section>
+
+        <section class="portal-panel">
+            <h2>Manage products</h2>
+            @if ($menuVisibilityAvailable)
+                <p>Hide a product to remove all its variants from the customer menu and keep its records.</p>
+            @else
+                <p>Menu visibility controls require the database migration.</p>
+            @endif
+            @if ($managedProducts->isEmpty())
+                <p>No products have been created.</p>
+            @else
+                <div class="portal-table-wrap" role="region" aria-label="Manage products" tabindex="0">
+                    <table class="portal-table">
+                        <thead>
+                            <tr>
+                                <th scope="col">Product</th>
+                                <th scope="col">Menu visibility</th>
+                                <th scope="col">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach ($managedProducts as $product)
+                                <tr>
+                                    <td>{{ $product->name }}</td>
+                                    <td>
+                                        <span @class(['portal-status', 'portal-status--active' => $product->is_active && $product->is_on_menu])>
+                                            {{ ! $product->is_active ? 'Inactive' : ($product->is_on_menu ? 'Enabled on menu' : 'Hidden from menu') }}
+                                        </span>
+                                    </td>
+                                    <td>
+                                        @if ($menuVisibilityAvailable && $product->is_active)
+                                            <form method="POST" action="{{ route('owner.catalog.products.menu', $product->product_id) }}">
+                                                @csrf
+                                                @method('PATCH')
+                                                <input type="hidden" name="is_on_menu" value="{{ $product->is_on_menu ? '0' : '1' }}">
+                                                <button class="portal-button" type="submit">
+                                                    {{ $product->is_on_menu ? 'Hide from menu' : 'Show on menu' }}
+                                                </button>
+                                            </form>
+                                        @endif
+                                        <details class="portal-space-top">
+                                            <summary class="portal-button portal-button--danger" aria-label="Delete {{ $product->name }}">Delete product</summary>
+                                            <p>Permanent deletion removes the product, its variants, and its prices. Products linked to other records can only be hidden.</p>
+                                            <form method="POST" action="{{ route('owner.catalog.products.destroy', $product->product_id) }}">
+                                                @csrf
+                                                @method('DELETE')
+                                                <button class="portal-button portal-button--danger" type="submit">Delete permanently</button>
+                                            </form>
+                                        </details>
+                                    </td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            @endif
+        </section>
     </div>
 @endsection

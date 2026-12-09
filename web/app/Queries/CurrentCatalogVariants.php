@@ -4,9 +4,19 @@ namespace App\Queries;
 
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class CurrentCatalogVariants
 {
+    public static function menu(): Builder
+    {
+        $variants = self::query();
+
+        return Schema::hasColumn('products', 'is_on_menu')
+            ? $variants->where('p.is_on_menu', true)
+            : $variants;
+    }
+
     public static function query(): Builder
     {
         $currentPrices = DB::table('retail_prices')

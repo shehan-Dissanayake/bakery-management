@@ -3,6 +3,7 @@
 use App\Http\Controllers\CatalogController;
 use App\Http\Controllers\CustomerAccountController;
 use App\Http\Controllers\CustomerCartController;
+use App\Http\Controllers\LoginController;
 use App\Http\Controllers\DineInBookingController;
 use App\Http\Controllers\OutletStaffController;
 use App\Http\Controllers\OutletStaffSessionController;
@@ -38,7 +39,14 @@ Route::post('/customer/register', [CustomerAccountController::class, 'register']
     ->middleware('throttle:5,1')
     ->name('customer.register.store');
 
-Route::get('/customer/login', [CustomerAccountController::class, 'showLogin'])
+Route::get('/login', [LoginController::class, 'show'])
+    ->name('login');
+
+Route::post('/login', [LoginController::class, 'store'])
+    ->middleware('throttle:5,1')
+    ->name('login.store');
+
+Route::get('/customer/login', fn () => redirect()->route('login'))
     ->name('customer.login');
 
 Route::post('/customer/login', [CustomerAccountController::class, 'login'])
@@ -74,21 +82,21 @@ Route::middleware(['auth', 'account.access:CUSTOMER'])->group(function () {
         ->name('customer.logout');
 });
 
-Route::get('/owner/login', [OwnerSessionController::class, 'create'])
-    ->name('login');
+Route::get('/owner/login', fn () => redirect()->route('login'))
+    ->name('owner.login');
 
 Route::post('/owner/login', [OwnerSessionController::class, 'store'])
     ->middleware('throttle:5,1')
     ->name('owner.login.store');
 
-Route::get('/supplier/login', [SupplierSessionController::class, 'create'])
+Route::get('/supplier/login', fn () => redirect()->route('login'))
     ->name('supplier.login');
 
 Route::post('/supplier/login', [SupplierSessionController::class, 'store'])
     ->middleware('throttle:5,1')
     ->name('supplier.login.store');
 
-Route::get('/staff/login', [OutletStaffSessionController::class, 'create'])
+Route::get('/staff/login', fn () => redirect()->route('login'))
     ->name('staff.login');
 
 Route::post('/staff/login', [OutletStaffSessionController::class, 'store'])
@@ -127,6 +135,14 @@ Route::middleware(['auth', 'account.access:BUSINESS_OWNER'])->group(function () 
     Route::post('/owner/catalog/products', [OwnerCatalogController::class, 'storeProduct'])
         ->name('owner.catalog.products.store');
 
+    Route::patch('/owner/catalog/products/{product}/menu', [OwnerCatalogController::class, 'updateMenuVisibility'])
+        ->whereNumber('product')
+        ->name('owner.catalog.products.menu');
+
+    Route::delete('/owner/catalog/products/{product}', [OwnerCatalogController::class, 'destroyProduct'])
+        ->whereNumber('product')
+        ->name('owner.catalog.products.destroy');
+
     Route::post('/owner/catalog/variants', [OwnerCatalogController::class, 'storeVariant'])
         ->name('owner.catalog.variants.store');
 
@@ -141,6 +157,10 @@ Route::middleware(['auth', 'account.access:BUSINESS_OWNER'])->group(function () 
 
     Route::post('/owner/dining-tables/{dining_table_id}/active', [OwnerDiningTableController::class, 'updateStatus'])
         ->name('owner.dining-tables.active');
+
+    Route::patch('/owner/dining-tables/{dining_table_id}/capacity', [OwnerDiningTableController::class, 'updateCapacity'])
+        ->whereNumber('dining_table_id')
+        ->name('owner.dining-tables.capacity');
 
     Route::get('/owner/orders/{order_reference}', [OwnerSessionController::class, 'orderDetails'])
         ->name('owner.orders.show');
@@ -215,6 +235,9 @@ Route::middleware(['auth', 'account.access:BUSINESS_OWNER,OUTLET_STAFF'])->group
 Route::middleware(['auth', 'account.access:SUPPLIER'])->group(function () {
     Route::get('/supplier/offers', [SupplierOfferController::class, 'index'])
         ->name('supplier.offers');
+
+    Route::get('/supplier/purchases', [SupplierOfferController::class, 'purchases'])
+        ->name('supplier.purchases');
 
     Route::post('/supplier/offers', [SupplierOfferController::class, 'store'])
         ->name('supplier.offers.store');
