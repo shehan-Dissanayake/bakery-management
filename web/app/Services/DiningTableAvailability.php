@@ -2,11 +2,39 @@
 
 namespace App\Services;
 
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class DiningTableAvailability
 {
+    public function tablesAt(int $outletId): Collection
+    {
+        return DB::table('dining_tables as t')
+            ->leftJoin('dine_in_bookings as b', fn ($join) => $join
+                ->on('b.dining_table_id', '=', 't.dining_table_id')->where('b.status', 'SEATED'))
+            ->where('t.outlet_id', $outletId)
+            ->orderBy('t.table_label')->orderBy('t.dining_table_id')
+            ->get([
+                't.dining_table_id', 't.table_label', 't.seating_capacity', 't.is_active',
+                'b.booking_id as current_booking_id', 'b.party_name as current_party_name',
+                'b.party_size as current_party_size', 'b.seated_at as current_seated_at',
+            ]);
+    }
+
+    public function availableAt(int $outletId): Collection
+    {
+        return $this->tablesAt($outletId)->where('is_active', true)
+            ->whereNull('current_booking_id')->sortBy('seating_capacity')->values();
+    }
+
+    public function waitingAt(int $outletId): Collection
+    {
+        return DB::table('dine_in_bookings')->where('outlet_id', $outletId)->where('status', 'WAITING')
+            ->orderBy('created_at')->orderBy('booking_id')
+            ->get(['booking_id', 'party_name', 'party_size', 'created_at']);
+    }
+
     public function lockAvailableTable(int $outletId, int $tableId, int $partySize): object
     {
         $table = DB::table('dining_tables')

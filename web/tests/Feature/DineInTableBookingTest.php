@@ -61,14 +61,16 @@ class DineInTableBookingTest extends TestCase
             ->get(route('dine-in.bookings'))
             ->assertForbidden();
 
-        $this->actingAs($owner)
-            ->get(route('dine-in.bookings', ['outlet_id' => $firstOutletId]))
+        $firstWorkspace = route('walk-in.checkout', ['outlet_id' => $firstOutletId, 'section' => 'tables']);
+        $this->actingAs($owner)->get(route('dine-in.bookings', ['outlet_id' => $firstOutletId]))
+            ->assertRedirect($firstWorkspace);
+        $this->get($firstWorkspace)
             ->assertOk()
             ->assertSee('Central-1')
             ->assertDontSee('Harbor-1');
 
-        $this->actingAs($firstStaff)
-            ->get(route('dine-in.bookings'))
+        $this->actingAs($firstStaff)->get(route('dine-in.bookings'))->assertRedirect($firstWorkspace);
+        $this->get($firstWorkspace)
             ->assertOk()
             ->assertSee('Central-1')
             ->assertDontSee('Harbor-1');
@@ -97,7 +99,7 @@ class DineInTableBookingTest extends TestCase
         $this->get(route('owner.dining-tables'))->assertForbidden();
 
         $this->actingAs($secondStaff)
-            ->get(route('dine-in.bookings'))
+            ->get(route('walk-in.checkout', ['section' => 'tables']))
             ->assertOk()
             ->assertSee('Harbor-1')
             ->assertDontSee('Central-1');
@@ -317,8 +319,8 @@ class DineInTableBookingTest extends TestCase
             ->assertSessionHas('status', 'No profile matches that number. Create a walk-in profile to continue.');
 
         $this->get(route('dine-in.bookings', ['outlet_id' => $outletId, 'party_size' => 2]))
-            ->assertOk()
-            ->assertSee('Create a walk-in profile below');
+            ->assertRedirect(route('walk-in.checkout', ['outlet_id' => $outletId, 'section' => 'sale', 'party_size' => 2]))
+            ->assertSessionHas('walk_in_checkout_lookup.normalized_phone', '+94771234567');
 
         $this->post(route('dine-in.bookings.store'), [
             'outlet_id' => $outletId,
@@ -345,9 +347,8 @@ class DineInTableBookingTest extends TestCase
         ])->assertSessionHas('status', 'Customer profile found. Confirm the name before continuing.');
 
         $this->get(route('dine-in.bookings', ['outlet_id' => $outletId, 'party_size' => 2]))
-            ->assertOk()
-            ->assertSee('Walk-in Customer')
-            ->assertSee('+94771234567');
+            ->assertRedirect(route('walk-in.checkout', ['outlet_id' => $outletId, 'section' => 'sale', 'party_size' => 2]))
+            ->assertSessionHas('walk_in_checkout_lookup.customer_profile_id', $profile->customer_profile_id);
 
         $this->post(route('dine-in.bookings.store'), [
             'outlet_id' => $outletId,
@@ -390,7 +391,7 @@ class DineInTableBookingTest extends TestCase
         $this->get(route('staff.dashboard'))
             ->assertOk()
             ->assertSee('Central Outlet staff dashboard')
-            ->assertSee(route('dine-in.bookings'), false)
+            ->assertSee(route('walk-in.checkout', ['section' => 'tables']), false)
             ->assertSee(route('staff.inventory'), false);
 
         $this->post(route('dine-in.bookings.customer-lookup'), [

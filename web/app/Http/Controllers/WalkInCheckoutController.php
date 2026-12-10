@@ -17,13 +17,16 @@ use Illuminate\View\View;
 
 class WalkInCheckoutController extends Controller
 {
-    public function create(Request $request): View|RedirectResponse
+    public function create(Request $request, DiningTableAvailability $tableAvailability): View
     {
         $user = $this->authorizeUser($request);
         $filters = $request->validate([
             'outlet_id' => ['nullable', 'integer', 'min:1'],
             'booking_id' => ['nullable', 'integer', 'min:1'],
+            'section' => ['nullable', 'in:sale,tables,waiting,recent'],
+            'party_size' => ['nullable', 'integer', 'min:1', 'max:65535'],
         ]);
+        $section = $filters['section'] ?? 'sale';
         $bookingId = isset($filters['booking_id']) ? (int) $filters['booking_id'] : null;
         $booking = $bookingId === null
             ? null
@@ -44,25 +47,29 @@ class WalkInCheckoutController extends Controller
         abort_if($bookingId !== null && $booking === null, 404);
         abort_if($booking !== null && $booking->status !== 'SEATED', 404);
 
-        $outletId = $this->resolveOutletId(
-            $user,
-            isset($filters['outlet_id']) ? (int) $filters['outlet_id'] : null,
-            $booking,
-        );
+        $historical = $section === 'recent' && $booking === null && $user->role === 'BUSINESS_OWNER';
+        $requestedOutlet = isset($filters['outlet_id']) ? (int) $filters['outlet_id'] : null;
+        $outletId = $historical ? $requestedOutlet : $this->resolveOutletId($user, $requestedOutlet, $booking);
+        $selectedOutlet = $outletId === null ? null : DB::table('outlets')->where('outlet_id', $outletId)
+            ->first(['outlet_name', 'is_active']);
+        abort_if($outletId !== null && $selectedOutlet === null, 404);
         $outlets = $user->role === 'BUSINESS_OWNER'
             ? DB::table('outlets')
-                ->where('is_active', true)
+                ->when(! $historical, fn ($query) => $query->where('is_active', true))
                 ->orderBy('outlet_name')
-                ->get(['outlet_id', 'outlet_name'])
+                ->get(['outlet_id', 'outlet_name', 'is_active'])
             : collect();
         $catalogVariants = collect();
         $availableTables = collect();
         $lookup = null;
+        $tables = collect();
+        $waiting = collect();
+        $sales = collect();
 
-        if ($outletId !== null) {
-            $this->ensureAuthorizedOutlet($user, $outletId);
+        if ($outletId !== null && $section === 'sale') {
             $inventory = OutletInventory::byOutlet($outletId)->get($outletId);
             $catalogVariants = CurrentCatalogVariants::query()
+                ->addSelect('v.sku')
                 ->orderBy('p.name')
                 ->orderBy('v.weight_grams')
                 ->orderBy('v.variant_id')
@@ -71,31 +78,58 @@ class WalkInCheckoutController extends Controller
                     $stock = $inventory?->variants->get($variant->variant_id);
                     $variant->available_quantity = (int) ($stock?->available_quantity ?? 0);
                     $variant->formatted_weight = $this->formatWeight((string) $variant->weight_grams);
-                    $variant->formatted_unit_price = $this->formatMinorUnits(
-                        $this->priceToMinorUnits((string) $variant->unit_price),
-                    );
+                    $variant->unit_price_minor_units = $this->priceToMinorUnits((string) $variant->unit_price);
+                    $variant->formatted_unit_price = $this->formatMinorUnits($variant->unit_price_minor_units);
 
                     return $variant;
                 });
 
             if ($booking === null) {
-                $availableTables = $this->freeTables($outletId);
+                $availableTables = $tableAvailability->availableAt($outletId);
             }
 
             $lookup = $this->lookupForView($outletId, $booking);
+        }
+
+        if ($outletId !== null && $section === 'tables') {
+            $tables = $tableAvailability->tablesAt($outletId);
+            $bookingIds = $tables->pluck('current_booking_id')->filter()->unique();
+            $receipts = $bookingIds->isEmpty() ? collect() : DB::table('pos_sales')->where('outlet_id', $outletId)
+                ->whereIn('dine_in_booking_id', $bookingIds)->pluck('sale_id', 'dine_in_booking_id');
+            foreach ($tables as $table) {
+                $table->sale_id = $receipts->get($table->current_booking_id);
+            }
+        }
+
+        if ($outletId !== null && $section === 'waiting') {
+            $waiting = $tableAvailability->waitingAt($outletId);
+            $availableTables = $tableAvailability->availableAt($outletId);
+        }
+
+        if ($outletId !== null && $section === 'recent') {
+            $sales = DB::table('pos_sales as s')
+                ->join('customer_profiles as c', 'c.customer_profile_id', '=', 's.customer_profile_id')
+                ->where('s.outlet_id', $outletId)
+                ->where('s.pos_transaction_ref', 'like', 'WALKIN-%')
+                ->orderByDesc('s.sold_at')->orderByDesc('s.sale_id')
+                ->limit(20)->get(['s.sale_id', 's.sold_at', 's.dine_in_booking_id', 'c.name']);
         }
 
         return view('walk-in.checkout', [
             'isOwner' => $user->role === 'BUSINESS_OWNER',
             'outlets' => $outlets,
             'selectedOutletId' => $outletId,
-            'selectedOutletName' => $outletId === null
-                ? null
-                : DB::table('outlets')->where('outlet_id', $outletId)->value('outlet_name'),
+            'selectedOutletName' => $selectedOutlet?->outlet_name,
+            'selectedOutletActive' => (bool) $selectedOutlet?->is_active,
             'booking' => $booking,
+            'partySize' => $filters['party_size'] ?? null,
             'catalogVariants' => $catalogVariants,
             'availableTables' => $availableTables,
             'lookup' => $lookup,
+            'section' => $section,
+            'tables' => $tables,
+            'waiting' => $waiting,
+            'sales' => $sales,
         ]);
     }
 
@@ -106,6 +140,7 @@ class WalkInCheckoutController extends Controller
             'outlet_id' => ['nullable', 'integer', 'min:1'],
             'booking_id' => ['nullable', 'integer', 'min:1'],
             'phone' => ['required', 'string', 'max:32'],
+            'party_size' => ['nullable', 'integer', 'min:1', 'max:65535'],
         ]);
         $booking = $this->findSeatedBooking(
             isset($data['booking_id']) ? (int) $data['booking_id'] : null,
@@ -155,13 +190,62 @@ class WalkInCheckoutController extends Controller
             ->route('walk-in.checkout', array_filter([
                 'outlet_id' => $outletId,
                 'booking_id' => $booking?->booking_id,
-            ], static fn ($value) => $value !== null))
-            ->with(
-                'status',
-                $profile === null
-                    ? 'No profile matches that number. Enter the customer name to create a profile.'
-                    : 'Customer profile found. Confirm the name before continuing.',
-            );
+                'party_size' => $data['party_size'] ?? null,
+            ], static fn ($value) => $value !== null));
+    }
+
+    public function selectCustomer(Request $request): RedirectResponse
+    {
+        $user = $this->authorizeUser($request);
+        $data = $request->validate([
+            'outlet_id' => ['required', 'integer', 'min:1'],
+            'booking_id' => ['nullable', 'integer', 'min:1'],
+            'party_size' => ['nullable', 'integer', 'min:1', 'max:65535'],
+            'action' => ['required', 'in:register,select,change'],
+            'name' => ['required_if:action,register', 'nullable', 'string', 'max:150'],
+            'phone' => ['required_if:action,register', 'nullable', 'string', 'max:32'],
+        ]);
+        $booking = $this->findSeatedBooking(isset($data['booking_id']) ? (int) $data['booking_id'] : null);
+        $outletId = $this->resolveOutletId($user, (int) $data['outlet_id'], $booking);
+        abort_if($booking?->customer_profile_id !== null, 403);
+        $bookingId = $booking === null ? null : (int) $booking->booking_id;
+        $redirect = redirect()->route('walk-in.checkout', [
+            'outlet_id' => $outletId, 'booking_id' => $bookingId, 'party_size' => $data['party_size'] ?? null,
+        ]);
+
+        $lookup = $this->requireLookupState($outletId, $bookingId);
+        if ($data['action'] === 'change') {
+            session()->forget('walk_in_checkout_lookup');
+
+            return $redirect;
+        }
+
+        $registering = $data['action'] === 'register';
+        $profileId = $lookup['customer_profile_id'] ?? null;
+        if ($registering && SriLankanMobilePhone::normalize($data['phone']) !== $lookup['normalized_phone']) {
+            throw ValidationException::withMessages(['phone' => 'Look up this phone number before registering it.']);
+        }
+        if ($registering === ($profileId !== null)) {
+            throw ValidationException::withMessages(['phone' => 'Look up the phone again and select the matching customer or register a new one.']);
+        }
+
+        try {
+            $profile = DB::transaction(function () use ($user, $outletId, $lookup, $profileId, $data): object {
+                $this->lockActiveOutlet($user, $outletId);
+
+                return $this->resolveCustomerProfile($lookup, $profileId, trim($data['name'] ?? ''));
+            }, 3);
+        } catch (UniqueConstraintViolationException) {
+            $this->refreshLookupWithMatchingProfile($lookup);
+
+            throw ValidationException::withMessages(['phone' => 'A customer already uses this number. Review the existing profile before continuing.']);
+        }
+
+        session()->put('walk_in_checkout_lookup', array_replace($lookup, [
+            'customer_profile_id' => (int) $profile->customer_profile_id, 'confirmed' => true,
+        ]));
+
+        return $redirect;
     }
 
     public function review(Request $request): RedirectResponse
@@ -192,6 +276,9 @@ class WalkInCheckoutController extends Controller
 
         $this->ensureAuthorizedOutlet($user, $outletId);
         $bookingId = $booking === null ? null : (int) $booking->booking_id;
+        if ($bookingId !== null && DB::table('pos_sales')->where('dine_in_booking_id', $bookingId)->exists()) {
+            throw ValidationException::withMessages(['booking_id' => 'This visit has already been checked out.']);
+        }
 
         if ($booking !== null && $data['order_type'] !== 'DINE_IN') {
             throw ValidationException::withMessages([
@@ -339,6 +426,8 @@ class WalkInCheckoutController extends Controller
 
         return view('walk-in.review', [
             'review' => $review,
+            'customer' => $review['customer_profile_id'] === null ? null : DB::table('customer_profiles')
+                ->where('customer_profile_id', $review['customer_profile_id'])->first(['name', 'phone']),
             'outlet' => DB::table('outlets')->where('outlet_id', $review['outlet_id'])->first(['outlet_name']),
             'booking' => $review['booking_id'] === null
                 ? null
@@ -365,7 +454,17 @@ class WalkInCheckoutController extends Controller
         ]);
     }
 
-    public function storeWaitingList(Request $request): RedirectResponse
+    public function storeWaitingList(Request $request, DiningTableAvailability $tableAvailability): RedirectResponse
+    {
+        return $this->startVisit($request, $tableAvailability, false);
+    }
+
+    public function seat(Request $request, DiningTableAvailability $tableAvailability): RedirectResponse
+    {
+        return $this->startVisit($request, $tableAvailability, true);
+    }
+
+    private function startVisit(Request $request, DiningTableAvailability $tableAvailability, bool $seat): RedirectResponse
     {
         $user = $this->authorizeUser($request);
         $data = $request->validate([
@@ -374,6 +473,7 @@ class WalkInCheckoutController extends Controller
             'confirm_profile' => ['sometimes', 'accepted'],
             'new_customer_name' => ['nullable', 'string', 'max:150'],
         ]);
+        $tableId = $seat ? (int) $request->validate(['dining_table_id' => ['required', 'integer', 'min:1']])['dining_table_id'] : null;
         $outletId = $this->resolveOutletId($user, (int) $data['outlet_id'], null);
 
         if ($outletId === null) {
@@ -386,9 +486,9 @@ class WalkInCheckoutController extends Controller
         $newName = trim((string) ($data['new_customer_name'] ?? ''));
         $profileId = $lookup['customer_profile_id'] ?? null;
 
-        if ($profileId !== null && ! isset($data['confirm_profile'])) {
+        if ($profileId !== null && ! ($lookup['confirmed'] ?? false) && ! isset($data['confirm_profile'])) {
             throw ValidationException::withMessages([
-                'confirm_profile' => 'Confirm the matching customer profile before adding the customer to the waiting list.',
+                'confirm_profile' => 'Confirm the matching customer profile before starting the visit.',
             ]);
         }
 
@@ -399,28 +499,12 @@ class WalkInCheckoutController extends Controller
         }
 
         try {
-            DB::transaction(function () use ($outletId, $user, $data, $lookup, $newName, &$profileId): void {
+            $bookingId = DB::transaction(function () use ($outletId, $user, $data, $lookup, $newName, $profileId, $tableId, $tableAvailability): int {
                 $this->lockActiveOutlet($user, $outletId);
                 $profile = $this->resolveCustomerProfile($lookup, $profileId, $newName);
-                $profileId = (int) $profile->customer_profile_id;
+                $table = $tableId === null ? null : $tableAvailability->lockAvailableTable($outletId, $tableId, (int) $data['party_size']);
 
-                DB::table('dine_in_bookings')->insert([
-                    'outlet_id' => $outletId,
-                    'dining_table_id' => null,
-                    'customer_profile_id' => $profileId,
-                    'party_name' => $profile->name,
-                    'party_size' => (int) $data['party_size'],
-                    'status' => 'WAITING',
-                    'created_by' => $user->user_id,
-                    'seated_by' => null,
-                    'completed_by' => null,
-                    'cancelled_by' => null,
-                    'seated_at' => null,
-                    'completed_at' => null,
-                    'cancelled_at' => null,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
+                return $this->recordVisit($outletId, (int) $user->user_id, $profile, (int) $data['party_size'], $table?->dining_table_id);
             }, 3);
         } catch (UniqueConstraintViolationException $exception) {
             $this->refreshLookupWithMatchingProfile($lookup);
@@ -432,9 +516,33 @@ class WalkInCheckoutController extends Controller
 
         session()->forget('walk_in_checkout_lookup');
 
+        if ($seat) {
+            return redirect()->route('walk-in.checkout', ['outlet_id' => $outletId, 'booking_id' => $bookingId])
+                ->with('status', 'Customer seated. Continue the sale now or resume it from Tables and visits.');
+        }
+
         return redirect()
-            ->route('dine-in.bookings', ['outlet_id' => $outletId])
+            ->route('walk-in.checkout', ['outlet_id' => $outletId, 'section' => 'waiting'])
             ->with('status', 'Customer added to the waiting list. Seat them when a table is available, then continue checkout from the occupied table.');
+    }
+
+    private function recordVisit(int $outletId, int $actorId, object $profile, int $partySize, ?int $tableId): int
+    {
+        $now = now();
+
+        return (int) DB::table('dine_in_bookings')->insertGetId([
+            'outlet_id' => $outletId,
+            'dining_table_id' => $tableId,
+            'customer_profile_id' => $profile->customer_profile_id,
+            'party_name' => $profile->name,
+            'party_size' => $partySize,
+            'status' => $tableId === null ? 'WAITING' : 'SEATED',
+            'created_by' => $actorId,
+            'seated_by' => $tableId === null ? null : $actorId,
+            'seated_at' => $tableId === null ? null : $now,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ], 'booking_id');
     }
 
     public function complete(
@@ -532,6 +640,9 @@ class WalkInCheckoutController extends Controller
                         $outletId,
                         (int) $review['booking_id'],
                     );
+                    if (DB::table('pos_sales')->where('dine_in_booking_id', $booking->booking_id)->lockForUpdate()->exists()) {
+                        throw ValidationException::withMessages(['booking_id' => 'This visit has already been checked out.']);
+                    }
 
                     if (
                         $booking->customer_profile_id !== null
@@ -559,23 +670,7 @@ class WalkInCheckoutController extends Controller
                         (int) $review['dining_table_id'],
                         (int) $review['party_size'],
                     );
-                    $bookingId = (int) DB::table('dine_in_bookings')->insertGetId([
-                        'outlet_id' => $outletId,
-                        'dining_table_id' => $table->dining_table_id,
-                        'customer_profile_id' => $profileId,
-                        'party_name' => $profile->name,
-                        'party_size' => (int) $review['party_size'],
-                        'status' => 'SEATED',
-                        'created_by' => $user->user_id,
-                        'seated_by' => $user->user_id,
-                        'completed_by' => null,
-                        'cancelled_by' => null,
-                        'seated_at' => now(),
-                        'completed_at' => null,
-                        'cancelled_at' => null,
-                        'created_at' => now(),
-                        'updated_at' => now(),
-                    ], 'booking_id');
+                    $bookingId = $this->recordVisit($outletId, (int) $user->user_id, $profile, (int) $review['party_size'], (int) $table->dining_table_id);
                 }
 
                 $saleLines = collect($review['lines'])
@@ -624,6 +719,7 @@ class WalkInCheckoutController extends Controller
                 's.sold_at',
                 's.dine_in_booking_id',
                 'o.outlet_name',
+                'o.is_active as outlet_is_active',
                 'cp.name as customer_name',
                 'cp.phone as customer_phone',
                 'b.status as booking_status',
@@ -632,7 +728,9 @@ class WalkInCheckoutController extends Controller
             ]);
 
         abort_if($sale === null, 404);
-        $this->ensureAuthorizedOutlet($user, (int) $sale->outlet_id);
+        if ($user->role === 'OUTLET_STAFF') {
+            $this->ensureAuthorizedOutlet($user, (int) $sale->outlet_id);
+        }
 
         $lines = DB::table('pos_sale_lines as sl')
             ->join('product_variants as v', 'v.variant_id', '=', 'sl.variant_id')
@@ -762,22 +860,6 @@ class WalkInCheckoutController extends Controller
         return $booking;
     }
 
-    private function freeTables(int $outletId)
-    {
-        return DB::table('dining_tables as t')
-            ->where('t.outlet_id', $outletId)
-            ->where('t.is_active', true)
-            ->whereNotExists(function ($query): void {
-                $query->selectRaw('1')
-                    ->from('dine_in_bookings as occupied')
-                    ->whereColumn('occupied.dining_table_id', 't.dining_table_id')
-                    ->where('occupied.status', 'SEATED');
-            })
-            ->orderBy('t.seating_capacity')
-            ->orderBy('t.table_label')
-            ->get(['t.dining_table_id', 't.table_label', 't.seating_capacity']);
-    }
-
     private function validateAvailableTable(int $outletId, int $tableId, int $partySize): void
     {
         $table = DB::table('dining_tables as t')
@@ -813,6 +895,7 @@ class WalkInCheckoutController extends Controller
                 'phone' => $profile->phone,
                 'normalized_phone' => $profile->normalized_phone,
                 'booking_linked' => true,
+                'selected' => true,
             ];
         }
 
@@ -852,6 +935,7 @@ class WalkInCheckoutController extends Controller
                     'phone' => $profile->phone,
                     'normalized_phone' => $profile->normalized_phone,
                     'booking_linked' => false,
+                    'selected' => $state['confirmed'] ?? false,
                 ];
             }
         }
@@ -863,6 +947,7 @@ class WalkInCheckoutController extends Controller
             'phone' => $state['normalized_phone'],
             'normalized_phone' => $state['normalized_phone'],
             'booking_linked' => false,
+            'selected' => false,
         ];
     }
 
@@ -882,6 +967,7 @@ class WalkInCheckoutController extends Controller
         );
         $profileId = $lookup['customer_profile_id'] ?? null;
 
+        $confirmed = $confirmed || ($lookup['confirmed'] ?? false);
         if ($profileId !== null && ! $confirmed) {
             throw ValidationException::withMessages([
                 'confirm_profile' => 'Confirm the matching customer profile before checkout.',

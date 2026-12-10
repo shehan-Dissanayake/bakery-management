@@ -13,6 +13,7 @@ export default defineConfig({
                 'resources/css/storefront-shopping.css',
                 'resources/js/storefront-shopping.js',
                 'resources/css/internal-portal.css',
+                'resources/js/walk-in-checkout.js',
             ],
             refresh: true,
         }),

@@ -350,6 +350,13 @@ class OwnerPosSaleImportTest extends TestCase
         ])->assertRedirect(route('walk-in.checkout', ['outlet_id' => $fixture['outlet_id']]));
 
         $this->get(route('walk-in.checkout', ['outlet_id' => $fixture['outlet_id']]))
+            ->assertOk()->assertSee('Register and continue')->assertDontSee('Review sale total');
+        $this->post(route('walk-in.checkout.customer'), [
+            'outlet_id' => $fixture['outlet_id'], 'action' => 'register',
+            'phone' => '+94771234567', 'name' => 'Walk-in Customer',
+        ])->assertRedirect()->assertSessionHas('walk_in_checkout_lookup.confirmed', true);
+        $this->assertDatabaseHas('customer_profiles', ['normalized_phone' => '+94771234567', 'name' => 'Walk-in Customer', 'user_id' => null]);
+        $this->get(route('walk-in.checkout', ['outlet_id' => $fixture['outlet_id']]))
             ->assertOk()
             ->assertSee('Plain Bun')
             ->assertSee('Rs. 60.00')
@@ -358,7 +365,6 @@ class OwnerPosSaleImportTest extends TestCase
         $reviewResponse = $this->post(route('walk-in.checkout.review.store'), [
             'outlet_id' => $fixture['outlet_id'],
             'order_type' => 'TAKEAWAY',
-            'new_customer_name' => 'Walk-in Customer',
             'lines' => [
                 ['variant_id' => $fixture['variant_id'], 'quantity' => 2],
             ],
@@ -369,6 +375,7 @@ class OwnerPosSaleImportTest extends TestCase
 
         $this->get($reviewUrl)
             ->assertOk()
+            ->assertSee('Walk-in Customer')
             ->assertSee('Rs. 120.00')
             ->assertSee('Server-calculated sale total');
 
@@ -463,11 +470,17 @@ class OwnerPosSaleImportTest extends TestCase
             'outlet_id' => $fixture['outlet_id'],
             'phone' => '0771234567',
         ]);
+        $this->post(route('walk-in.checkout.customer'), [
+            'outlet_id' => $fixture['outlet_id'], 'action' => 'register',
+            'phone' => '0771234567', 'name' => 'Waiting Customer',
+        ])->assertRedirect();
         $this->post(route('walk-in.checkout.waitlist'), [
             'outlet_id' => $fixture['outlet_id'],
             'party_size' => 2,
-            'new_customer_name' => 'Waiting Customer',
-        ])->assertRedirect(route('dine-in.bookings', ['outlet_id' => $fixture['outlet_id']]));
+        ])->assertRedirect(route('walk-in.checkout', ['outlet_id' => $fixture['outlet_id'], 'section' => 'waiting']));
+
+        $this->get(route('walk-in.checkout', ['outlet_id' => $fixture['outlet_id'], 'section' => 'waiting']))
+            ->assertOk()->assertSee('Waiting Customer')->assertSee('No suitable table available');
 
         $waitingBooking = DB::table('dine_in_bookings')->where('status', 'WAITING')->first();
         $this->assertNotNull($waitingBooking->customer_profile_id);
@@ -479,7 +492,8 @@ class OwnerPosSaleImportTest extends TestCase
         $this->post(route('dine-in.bookings.seat', ['booking_id' => $waitingBooking->booking_id]), [
             'outlet_id' => $fixture['outlet_id'],
             'dining_table_id' => $fixture['dining_table_id'],
-        ])->assertRedirect(route('dine-in.bookings', ['outlet_id' => $fixture['outlet_id']]));
+            'workspace' => 1,
+        ])->assertRedirect(route('walk-in.checkout', ['outlet_id' => $fixture['outlet_id'], 'section' => 'tables']));
 
         $checkoutUrl = route('walk-in.checkout', ['booking_id' => $waitingBooking->booking_id]);
         $this->get($checkoutUrl)
@@ -593,6 +607,105 @@ class OwnerPosSaleImportTest extends TestCase
             ->assertSessionHasErrors('dining_table_id');
         $this->assertSame(0, DB::table('pos_sales')->count());
         $this->assertSame(5, (int) DB::table('stock_batches')->value('quantity_remaining'));
+    }
+
+    public function test_staff_can_seat_before_checkout_resume_and_release_only_after_explicit_completion(): void
+    {
+        $fixture = $this->saleFixture();
+        $outlet = $fixture['outlet_id'];
+        $tables = route('walk-in.checkout', ['outlet_id' => $outlet, 'section' => 'tables']);
+        $recent = route('walk-in.checkout', ['outlet_id' => $outlet, 'section' => 'recent']);
+        $staff = $this->outletStaff($outlet);
+        $otherOutlet = DB::table('outlets')->insertGetId([
+            'outlet_name' => 'Other outlet', 'address' => 'Test address', 'is_active' => true,
+        ], 'outlet_id');
+
+        $this->actingAs($staff)->get($tables)->assertOk()->assertSee('Available')->assertSee('A1');
+        $this->get(route('walk-in.checkout', ['outlet_id' => $otherOutlet, 'section' => 'tables']))->assertForbidden();
+        $this->post(route('walk-in.checkout.lookup'), ['outlet_id' => $outlet, 'phone' => '0771234567'])->assertRedirect();
+        $this->post(route('walk-in.checkout.customer'), [
+            'outlet_id' => $outlet, 'action' => 'register', 'phone' => '0771234567', 'name' => 'Seated customer',
+        ])->assertRedirect();
+        $visit = [
+            'outlet_id' => $outlet, 'party_size' => 2,
+            'dining_table_id' => $fixture['dining_table_id'],
+        ];
+        $this->post(route('walk-in.checkout.seat'), array_replace($visit, ['outlet_id' => $otherOutlet]))->assertForbidden();
+        $this->post(route('walk-in.checkout.seat'), array_replace($visit, ['party_size' => 5]))
+            ->assertSessionHasErrors('dining_table_id');
+        $this->assertDatabaseCount('customer_profiles', 1);
+        $this->post(route('walk-in.checkout.seat'), $visit)->assertRedirect();
+        $bookingId = DB::table('dine_in_bookings')->value('booking_id');
+        $resume = route('walk-in.checkout', ['booking_id' => $bookingId]);
+        $this->assertDatabaseHas('dine_in_bookings', ['booking_id' => $bookingId, 'status' => 'SEATED']);
+        $this->assertDatabaseCount('pos_sales', 0);
+        $this->get($tables)->assertOk()->assertSee('Occupied')->assertSee($resume, false)->assertSee('Resume checkout');
+        $this->get($resume)->assertOk()->assertSee('Seated customer')->assertSee('Find a product')->assertDontSee('Seat now');
+
+        $payload = [
+            'outlet_id' => $outlet, 'booking_id' => $bookingId, 'order_type' => 'DINE_IN',
+            'lines' => [['variant_id' => $fixture['variant_id'], 'quantity' => 1]],
+        ];
+        $first = $this->post(route('walk-in.checkout.review.store'), $payload)->assertRedirect()->headers->get('Location');
+        $second = $this->post(route('walk-in.checkout.review.store'), $payload)->assertRedirect()->headers->get('Location');
+        $this->assertNotSame($first, $second);
+        $firstCompletion = route('walk-in.checkout.complete', basename(parse_url($first, PHP_URL_PATH)));
+        $secondCompletion = route('walk-in.checkout.complete', basename(parse_url($second, PHP_URL_PATH)));
+        $this->post($firstCompletion)->assertRedirect(route('walk-in.sales.show', 1));
+        $this->post($firstCompletion)->assertRedirect(route('walk-in.sales.show', 1));
+        $this->post($secondCompletion)->assertSessionHasErrors('booking_id');
+        $this->assertDatabaseCount('pos_sales', 1);
+        $this->assertDatabaseCount('stock_movements', 1);
+        $this->assertDatabaseHas('stock_batches', ['batch_id' => $fixture['batch_id'], 'quantity_remaining' => 4]);
+        $this->get($recent)->assertOk()->assertSee('SALE-00001')->assertSee('Seated customer');
+        $this->get($tables)->assertOk()->assertSee('Occupied')->assertSee('View recorded sale')->assertDontSee('Resume checkout');
+
+        $this->post(route('dine-in.bookings.complete', $bookingId), ['outlet_id' => $outlet, 'workspace' => 1])
+            ->assertRedirect($tables);
+        $this->assertDatabaseHas('dine_in_bookings', ['booking_id' => $bookingId, 'status' => 'COMPLETED']);
+        $this->get($tables)->assertOk()->assertSee('Available')->assertDontSee('Occupied');
+
+        DB::table('outlets')->where('outlet_id', $outlet)->update(['is_active' => false]);
+        $this->get($recent)->assertForbidden();
+        $this->actingAs($this->owner())->get($recent)->assertOk()->assertSee('SALE-00001');
+        $this->get(route('walk-in.sales.show', 1))->assertOk();
+    }
+
+    public function test_walk_in_registration_rechecks_lookup_scope_and_preserves_an_existing_profile(): void
+    {
+        $fixture = $this->saleFixture();
+        $outlet = $fixture['outlet_id'];
+        $other = DB::table('outlets')->insertGetId([
+            'outlet_name' => 'Other outlet', 'address' => 'Test address', 'is_active' => true,
+        ], 'outlet_id');
+        $url = route('walk-in.checkout.customer');
+        $lookup = route('walk-in.checkout.lookup');
+        $page = route('walk-in.checkout', ['outlet_id' => $outlet]);
+        $payload = ['outlet_id' => $outlet, 'action' => 'register', 'name' => 'New name', 'phone' => '0771234567'];
+        $this->post($url, $payload)->assertRedirect(route('login'));
+        $this->actingAs($this->outletStaff($outlet))->post($url, array_replace($payload, ['outlet_id' => $other]))->assertForbidden();
+        $this->from($page)->post($url, $payload)->assertSessionHasErrors('phone');
+        $this->post($lookup, ['outlet_id' => $outlet, 'phone' => 'invalid'])->assertSessionHasErrors('phone');
+        $this->post($lookup, ['outlet_id' => $outlet, 'phone' => $payload['phone']])->assertRedirect();
+        $this->post($url, array_replace($payload, ['name' => '   ']))->assertSessionHasErrors('name');
+        $this->post($url, array_replace($payload, ['name' => str_repeat('x', 151)]))->assertSessionHasErrors('name');
+        $this->post($url, array_replace($payload, ['phone' => '0779999999']))->assertSessionHasErrors('phone');
+        $this->assertDatabaseCount('customer_profiles', 0);
+
+        $existing = DB::table('customer_profiles')->insertGetId([
+            'name' => 'Existing customer', 'phone' => '+94771234567', 'normalized_phone' => '+94771234567',
+            'user_id' => 39, 'created_at' => now(), 'updated_at' => now(),
+        ], 'customer_profile_id');
+        $this->post($url, $payload)->assertSessionHasErrors('new_customer_name');
+        $this->assertDatabaseCount('customer_profiles', 1);
+        $this->assertDatabaseHas('customer_profiles', ['customer_profile_id' => $existing, 'name' => 'Existing customer', 'user_id' => 39]);
+        $this->get($page)->assertOk()->assertSee('Use this customer')->assertDontSee('Register and continue');
+        $this->post($url, ['outlet_id' => $outlet, 'action' => 'select'])->assertRedirect($page)
+            ->assertSessionHas('walk_in_checkout_lookup.confirmed', true);
+        $this->get($page)->assertOk()->assertSee('Existing customer')->assertSee('Find a product');
+        $this->post($url, ['outlet_id' => $outlet, 'action' => 'change'])->assertRedirect($page)
+            ->assertSessionMissing('walk_in_checkout_lookup');
+        $this->get($page)->assertOk()->assertSee('Look up customer')->assertDontSee('Find a product');
     }
 
     private function owner(): User

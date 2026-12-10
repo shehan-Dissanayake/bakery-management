@@ -13,6 +13,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,700&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500;1,600&display=swap" rel="stylesheet">
     @vite('resources/css/internal-portal.css')
+    @stack('portal-assets')
 </head>
 <body class="portal-body">
     <a class="portal-skip-link" href="#portal-main">Skip to content</a>
@@ -42,19 +43,19 @@
                        href="{{ route('owner.catalog') }}" @if (request()->routeIs('owner.catalog*')) aria-current="page" @endif>
                         Catalog
                     </a>
-                    <a @class(['portal-nav__link', 'is-active' => request()->routeIs('owner.inventory', 'owner.replenishment*')])
+                    <a @class(['portal-nav__link', 'is-active' => request()->routeIs('owner.inventory*', 'owner.replenishment*')])
                        href="{{ route('owner.inventory') }}" @if (request()->routeIs('owner.inventory')) aria-current="page" @endif>
                         Inventory
+                    </a>
+                    <a @class(['portal-nav__link', 'is-active' => request()->routeIs('owner.outlets*')])
+                       href="{{ route('owner.outlets') }}" @if (request()->routeIs('owner.outlets')) aria-current="page" @endif>
+                        Outlets
                     </a>
                     <a @class(['portal-nav__link', 'is-active' => request()->routeIs('owner.dining-tables')])
                        href="{{ route('owner.dining-tables') }}" @if (request()->routeIs('owner.dining-tables')) aria-current="page" @endif>
                         Dining tables
                     </a>
-                    <a @class(['portal-nav__link', 'is-active' => request()->routeIs('dine-in.bookings')])
-                       href="{{ route('dine-in.bookings') }}" @if (request()->routeIs('dine-in.bookings')) aria-current="page" @endif>
-                        Bookings
-                    </a>
-                    <a @class(['portal-nav__link', 'is-active' => request()->routeIs('walk-in.*')])
+                    <a @class(['portal-nav__link', 'is-active' => request()->routeIs('walk-in.*', 'dine-in.bookings')])
                        href="{{ route('walk-in.checkout') }}" @if (request()->routeIs('walk-in.*')) aria-current="page" @endif>
                         Walk-in checkout
                     </a>
@@ -71,8 +72,8 @@
                         <a href="{{ route('owner.users') }}">Staff &amp; suppliers</a>
                         <a href="{{ route('owner.catalog') }}">Catalog</a>
                         <a href="{{ route('owner.inventory') }}">Inventory</a>
+                        <a href="{{ route('owner.outlets') }}">Outlets</a>
                         <a href="{{ route('owner.dining-tables') }}">Dining tables</a>
-                        <a href="{{ route('dine-in.bookings') }}">Bookings</a>
                         <a href="{{ route('walk-in.checkout') }}">Walk-in checkout</a>
                         <a href="{{ route('storefront.home') }}">View storefront</a>
                         <form method="POST" action="{{ route('owner.logout') }}">
@@ -92,11 +93,7 @@
                         <a @class(['portal-nav__link', 'is-active' => request()->routeIs($routeName, $routeName.'.show')])
                            href="{{ route($routeName) }}" @if (request()->routeIs($routeName, $routeName.'.show')) aria-current="page" @endif>{{ $label }}</a>
                     @endforeach
-                    <a @class(['portal-nav__link', 'is-active' => request()->routeIs('dine-in.bookings')])
-                       href="{{ route('dine-in.bookings') }}" @if (request()->routeIs('dine-in.bookings')) aria-current="page" @endif>
-                        Bookings
-                    </a>
-                    <a @class(['portal-nav__link', 'is-active' => request()->routeIs('staff.inventory')])
+                    <a @class(['portal-nav__link', 'is-active' => request()->routeIs('staff.inventory*')])
                        href="{{ route('staff.inventory') }}" @if (request()->routeIs('staff.inventory')) aria-current="page" @endif>
                         Inventory
                     </a>
@@ -117,7 +114,6 @@
                         @foreach ($staffReadLinks as $routeName => $label)
                             <a href="{{ route($routeName) }}" @if (request()->routeIs($routeName, $routeName.'.show')) aria-current="page" @endif>{{ $label }}</a>
                         @endforeach
-                        <a href="{{ route('dine-in.bookings') }}">Bookings</a>
                         <a href="{{ route('staff.inventory') }}">Inventory</a>
                         <a href="{{ route('walk-in.checkout') }}">Walk-in checkout</a>
                         <a href="{{ route('storefront.home') }}">View storefront</a>
