@@ -77,10 +77,11 @@ Route::middleware(['auth', 'account.access:CUSTOMER'])->group(function () {
 
     Route::get('/customer/orders', [CustomerAccountController::class, 'orders'])
         ->name('customer.orders');
-
-    Route::post('/customer/logout', [CustomerAccountController::class, 'logout'])
-        ->name('customer.logout');
 });
+
+Route::post('/customer/logout', [CustomerAccountController::class, 'logout'])
+    ->middleware('auth')
+    ->name('customer.logout');
 
 Route::get('/owner/login', fn () => redirect()->route('login'))
     ->name('owner.login');

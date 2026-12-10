@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Queries\CurrentCatalogVariants;
+use App\Support\AccountAccess;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -514,7 +515,7 @@ class CustomerCartController extends Controller
             return null;
         }
 
-        abort_unless($user->role === 'CUSTOMER' && $user->is_active, 403);
+        abort_unless(AccountAccess::allows($user, 'CUSTOMER'), 403);
 
         $profile = DB::table('customer_profiles')
             ->where('user_id', $user->user_id)

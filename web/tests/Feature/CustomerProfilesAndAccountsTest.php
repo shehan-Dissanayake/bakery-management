@@ -174,6 +174,31 @@ class CustomerProfilesAndAccountsTest extends TestCase
             ->assertForbidden();
     }
 
+    public function test_checkout_rechecks_the_customer_assignment(): void
+    {
+        $this->createSchema();
+        [$customer] = $this->createCustomer('assignment@example.test', 'Assigned Customer', '+94771234567');
+        $this->actingAs($customer);
+        $customer->forceFill(['outlet_id' => 1]);
+
+        $this->get(route('catalog.checkout'))->assertForbidden();
+        $this->post(route('catalog.checkout.store'))->assertForbidden();
+        $this->assertDatabaseCount('customer_orders', 0);
+    }
+
+    public function test_revoked_customer_session_can_sign_out_but_cannot_access_account_pages(): void
+    {
+        $this->createSchema();
+        [$customer] = $this->createCustomer('revoked@example.test', 'Revoked Customer', '+94771234567');
+        $this->actingAs($customer);
+        $customer->forceFill(['is_active' => false])->save();
+
+        $this->get(route('customer.profile'))->assertForbidden();
+        $this->get(route('customer.orders'))->assertForbidden();
+        $this->post(route('customer.logout'))->assertRedirect(route('storefront.home'));
+        $this->assertGuest();
+    }
+
     public function test_local_and_international_mobile_forms_normalize_to_the_same_value(): void
     {
         $this->assertSame('+94771234567', SriLankanMobilePhone::normalize('0771234567'));
