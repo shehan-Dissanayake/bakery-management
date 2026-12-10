@@ -1,23 +1,34 @@
 @extends('layouts.internal')
 
 @section('title', 'Customer orders')
-@section('page-eyebrow', 'Owner workspace')
+@section('page-eyebrow', $canManage ? 'Owner workspace' : 'Outlet staff workspace')
 @section('page-title', 'Customer orders')
-@section('page-description', 'Review submitted storefront orders and follow their current status.')
+@section('page-description', $canManage ? 'Filter orders by status to see what needs attention.' : 'Review orders assigned to your outlet.')
 
 @section('content')
     <section class="portal-panel" aria-labelledby="orders-title">
         <div class="portal-panel__heading">
             <div>
-                <h2 id="orders-title">Recent orders</h2>
-                <p>Order details and fulfillment remain managed through the existing order workflow.</p>
+                <h2 id="orders-title">{{ $status === null ? 'All orders' : $statuses[$status].' orders' }}</h2>
             </div>
         </div>
 
+        <nav class="portal-order-filters portal-space-bottom" aria-label="Filter orders by status">
+            <a class="portal-button portal-button--quiet" href="{{ route($ordersRoute) }}"
+               @if ($status === null) aria-current="true" @endif>
+                All <span class="portal-order-filters__count">{{ $statusCounts->sum() }}</span>
+            </a>
+            @foreach ($statuses as $value => $label)
+                <a class="portal-button portal-button--quiet" href="{{ route($ordersRoute, ['status' => $value]) }}"
+                   @if ($status === $value) aria-current="true" @endif>
+                    {{ $label }} <span class="portal-order-filters__count">{{ $statusCounts->get($value, 0) }}</span>
+                </a>
+            @endforeach
+        </nav>
+
         @if ($orders->isEmpty())
             <div class="portal-empty-state">
-                <strong>No customer orders yet</strong>
-                <p>Submitted storefront orders will appear here.</p>
+                <strong>{{ $status === null ? 'No orders on this page' : 'No '.strtolower($statuses[$status]).' orders on this page' }}</strong>
             </div>
         @else
             <div class="portal-table-wrap">
@@ -33,19 +44,20 @@
                         @foreach ($orders as $order)
                             <tr>
                                 <td>
-                                    <a class="portal-link" href="{{ route('owner.orders.show', ['order_reference' => $order->order_reference]) }}">
+                                    <a class="portal-link" href="{{ route($ordersRoute.'.show', ['order_reference' => $order->order_reference]) }}">
                                         {{ $order->order_number }}
                                     </a>
                                 </td>
-                                <td><span class="portal-status">{{ $order->status }}</span></td>
-                                <td>{{ $order->submitted_at }}</td>
+                                <td><x-internal.order-status :status="$order->status" /></td>
+                                <td>{{ substr($order->submitted_at, 0, 19) }}</td>
                             </tr>
                         @endforeach
                     </tbody>
                 </table>
             </div>
 
-            <div class="portal-pagination">{{ $orders->links() }}</div>
         @endif
+
+        <div class="portal-pagination">{{ $orders->links() }}</div>
     </section>
 @endsection

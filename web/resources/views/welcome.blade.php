@@ -72,58 +72,63 @@
             </div>
         </section>
 
-        <section class="hero-finale" aria-labelledby="quality-title" data-hero-slideshow>
-            <h2 id="quality-title">High Quality Standards</h2>
-            <div class="hero-finale-photos">
-                <img src="{{ asset('flour-room-hero/croissant-finale.webp') }}"
-                     alt="A golden butter croissant" width="1000" height="660" loading="lazy" decoding="async">
-                <img src="{{ asset('flour-room-hero/pastry-finale.webp') }}"
-                     alt="A single golden pastry with delicate layers" width="1440" height="960" loading="lazy" decoding="async" hidden>
-                <img src="{{ asset('flour-room-hero/plated-pastry.webp') }}"
-                     alt="A glossy baked croissant on a white plate" width="1000" height="660" loading="lazy" decoding="async" hidden>
+        <section class="hero-finale" aria-labelledby="quality-title">
+            <div class="hero-finale__inner">
+                <div class="hero-finale__copy">
+                    <h2 id="quality-title">High Quality <em>Standards</em></h2>
+                    @if ($featuredProducts->isNotEmpty())
+                        <p>Get a closer look at some of the products on today’s menu.</p>
+                    @endif
+                    <a class="button button-outline" href="#from-the-bakery">
+                        See today’s selection <span class="button-arrow" aria-hidden="true">↓</span>
+                    </a>
+                </div>
+
+                <div class="hero-finale-photos" @if ($featuredProducts->count() > 1) data-hero-slideshow @endif>
+                    @forelse ($featuredProducts as $product)
+                        <figure class="hero-finale-photo" data-showcase-slide @unless ($loop->first) hidden @endunless>
+                            <img src="{{ asset($product->photo) }}" alt="" width="800" height="520" loading="lazy" decoding="async">
+                            <figcaption>
+                                <div>
+                                    <strong>{{ $product->name }}</strong>
+                                    <span>{{ $product->formatted_weight }} g</span>
+                                </div>
+                                <span>Rs. {{ number_format((float) $product->unit_price, 2) }}</span>
+                            </figcaption>
+                        </figure>
+                    @empty
+                        <figure class="hero-finale-photo">
+                            <img src="{{ asset('flour-room-hero/croissant-finale.webp') }}"
+                                 alt="A golden butter croissant" width="1000" height="660" loading="lazy" decoding="async">
+                        </figure>
+                    @endforelse
+                </div>
             </div>
         </section>
 
         <section class="editorial-section" id="from-the-bakery" aria-labelledby="bakery-title">
-            <div class="section-heading reveal">
-                <div>
-                    <p class="eyebrow"><span class="eyebrow-number">01</span> A good place to begin</p>
-                    <h2 id="bakery-title">From the<br><em>bakery.</em></h2>
-                </div>
-                <p class="section-intro">A few frames from a slower kind of morning. Then, a look at what’s actually on our menu today.</p>
-            </div>
-
             <div class="editorial-layout">
-                <div class="photo-story" aria-label="Bakery photography">
-                    <figure class="editorial-photo editorial-photo-main reveal">
+                <div class="bakery-story reveal">
+                    <div class="section-heading">
+                        <p class="eyebrow"><span class="eyebrow-number">01</span> A good place to begin</p>
+                        <h2 id="bakery-title">From the <em>bakery.</em></h2>
+                    </div>
+                    <figure class="editorial-photo">
                         <img
-                            src="https://images.unsplash.com/photo-1555507036-ab1f4038808a?auto=format&amp;fit=crop&amp;w=1050&amp;q=82"
-                            alt="A close view of pastries cooling on a baking tray"
+                            src="{{ asset('flour-room-hero/bakery-pastries.webp') }}"
+                            alt="Golden croissants being dusted with powdered sugar"
                             width="1050"
-                            height="1220"
+                            height="790"
                             loading="lazy"
                             decoding="async"
                         >
-                        <figcaption><span>Kitchen notes</span><span>01</span></figcaption>
                     </figure>
-                    <figure class="editorial-photo editorial-photo-small reveal">
-                        <img
-                            src="https://images.unsplash.com/photo-1517433670267-08bbd4be890f?auto=format&amp;fit=crop&amp;w=760&amp;q=80"
-                            alt="Freshly baked bread on a rustic wooden surface"
-                            width="760"
-                            height="860"
-                            loading="lazy"
-                            decoding="async"
-                        >
-                        <figcaption><span>Warm things</span><span>02</span></figcaption>
-                    </figure>
-                    <p class="photo-credit">Bakery photography via <a href="https://unsplash.com/license" target="_blank" rel="noreferrer">Unsplash</a></p>
                 </div>
 
-                <div class="menu-preview reveal">
+                <div class="menu-preview reveal" aria-labelledby="menu-preview-title">
                     <div class="menu-preview-heading">
-                        <p class="eyebrow"><span class="eyebrow-number">02</span> On the menu</p>
-                        <span class="menu-live-mark"><span></span> Current selection</span>
+                        <h3 id="menu-preview-title" class="menu-preview-title"><span class="eyebrow-number">02</span> On the menu</h3>
+                        <span class="menu-live-mark"><span aria-hidden="true"></span> Current selection</span>
                     </div>
                     @if ($items->isEmpty())
                         <div class="catalog-empty">
@@ -136,20 +141,18 @@
                         <ul class="menu-list">
                             @foreach ($items as $item)
                                 <li class="menu-item">
-                                    <div class="menu-item-number" aria-hidden="true">0{{ $loop->iteration }}</div>
                                     <div class="menu-item-details">
-                                        <h3>{{ $item->name }}</h3>
+                                        <h4>{{ $item->name }}</h4>
                                         <p>{{ $item->formatted_weight }} g</p>
                                     </div>
                                     <p class="menu-item-price">Rs. {{ number_format((float) $item->unit_price, 2) }}</p>
                                 </li>
                             @endforeach
                         </ul>
-                        <a class="button button-outline menu-cta" href="{{ route('catalog.index') }}">
+                        <a class="button button-dark menu-cta" href="{{ route('catalog.index') }}">
                             Explore the full menu <span class="button-arrow" aria-hidden="true">↗</span>
                         </a>
                     @endif
-                    <p class="price-note">Current items and prices, just as listed in the menu.</p>
                 </div>
             </div>
         </section>
@@ -184,19 +187,6 @@
         </section>
     </main>
 
-    <footer class="site-footer">
-        <a class="wordmark footer-wordmark" href="{{ route('storefront.home') }}">
-            <span class="wordmark-mark" aria-hidden="true">f.</span>
-            <span>{{ $brandName }}</span>
-        </a>
-        <p>Something good, made to be shared.</p>
-        <nav aria-label="Footer navigation">
-            <a href="{{ route('catalog.index') }}">Menu</a>
-            <a href="{{ route('catalog.cart') }}">Cart</a>
-            <a href="{{ route('customer.login') }}">Customer sign in</a>
-        </nav>
-        <a class="photo-credit footer-credit" href="https://unsplash.com/license" target="_blank" rel="noreferrer">Photography via Unsplash</a>
-        <span class="footer-endmark" aria-hidden="true">✳</span>
-    </footer>
+    <x-storefront.footer :brand-name="$brandName" />
 </body>
 </html>

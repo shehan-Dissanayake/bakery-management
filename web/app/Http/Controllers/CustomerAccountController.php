@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\CustomerProfile;
 use App\Models\User;
+use App\Support\OrderNumber;
 use App\Support\SriLankanMobilePhone;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
@@ -175,6 +176,8 @@ class CustomerAccountController extends Controller
 
         return view('customer.profile', [
             'profile' => $profile,
+            'accountEmail' => $request->user()->email,
+            'orderCount' => DB::table('customer_orders')->where('customer_profile_id', $profile->customer_profile_id)->count(),
             'cartCount' => array_sum(session('customer_cart', [])),
         ]);
     }
@@ -242,10 +245,30 @@ class CustomerAccountController extends Controller
             ->orderByDesc('submitted_at')
             ->orderByDesc('order_id')
             ->paginate(10, [
-                'order_reference',
+                'order_id',
                 'status',
                 'submitted_at',
             ]);
+
+        $linesByOrder = DB::table('customer_order_lines as line')
+            ->leftJoin('product_variants as variant', 'variant.variant_id', '=', 'line.variant_id')
+            ->leftJoin('products as product', 'product.product_id', '=', 'variant.product_id')
+            ->whereIn('line.order_id', $orders->getCollection()->pluck('order_id'))
+            ->orderBy('line.order_line_id')
+            ->get([
+                'line.order_id', 'line.quantity_ordered', 'line.selling_unit_price',
+                'variant.weight_grams', 'product.name as product_name',
+                DB::raw('line.quantity_ordered * line.selling_unit_price AS line_total'),
+            ])
+            ->groupBy('order_id');
+
+        $orders->through(function ($order) use ($linesByOrder) {
+            $order->number = OrderNumber::fromId($order->order_id);
+            $order->items = $linesByOrder->get($order->order_id, collect());
+            $order->total = $order->items->sum('line_total');
+
+            return $order;
+        });
 
         return view('customer.orders', [
             'orders' => $orders,

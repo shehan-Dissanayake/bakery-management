@@ -9,6 +9,24 @@ use Tests\TestCase;
 
 class StorefrontLandingPageTest extends TestCase
 {
+    public function test_showcase_uses_distinct_products_from_the_current_menu(): void
+    {
+        $this->createCatalogSchema();
+        $plain = $this->createProduct('Plain Bun');
+        $potato = $this->createProduct('Potato Bun');
+
+        $this->addPrice($this->createVariant($plain, '60.000'), '60.00', now()->subDay());
+        $this->addPrice($this->createVariant($plain, '100.000'), '80.00', now()->subDay());
+        $this->addPrice($this->createVariant($potato, '120.000'), '120.00', now()->subDay());
+
+        $this->get(route('storefront.home'))
+            ->assertOk()
+            ->assertViewHas('featuredProducts', fn ($products) => $products->pluck('name')->all() === ['Plain Bun', 'Potato Bun'])
+            ->assertSee('data-hero-slideshow', false)
+            ->assertSee('Current selection')
+            ->assertSee('menu-photos/potato-bun.webp');
+    }
+
     public function test_homepage_uses_the_live_current_catalog_and_existing_storefront_routes(): void
     {
         $this->createCatalogSchema();
@@ -40,6 +58,8 @@ class StorefrontLandingPageTest extends TestCase
             ->assertSee('href="'.route('catalog.index').'"', false)
             ->assertSee('href="'.route('catalog.cart').'"', false)
             ->assertSee('href="'.route('customer.login').'"', false)
+            ->assertSeeText('Powered by G SENTRY')
+            ->assertSee('hello@flourroom.example')
             ->assertDontSee('href="'.route('staff.login').'"', false)
             ->assertDontSee('href="'.route('supplier.login').'"', false)
             ->assertDontSee('href="'.route('owner.login').'"', false)

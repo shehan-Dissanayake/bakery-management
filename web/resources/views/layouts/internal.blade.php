@@ -82,11 +82,16 @@
                     </nav>
                 </details>
             @elseif ($isOutletStaff)
+                @php($staffReadLinks = ['staff.orders' => 'Orders', 'staff.catalog' => 'Catalog', 'staff.dining-tables' => 'Dining tables'])
                 <nav class="portal-nav" aria-label="Outlet staff navigation">
                     <a @class(['portal-nav__link', 'is-active' => request()->routeIs('staff.dashboard')])
                        href="{{ route('staff.dashboard') }}" @if (request()->routeIs('staff.dashboard')) aria-current="page" @endif>
                         Dashboard
                     </a>
+                    @foreach ($staffReadLinks as $routeName => $label)
+                        <a @class(['portal-nav__link', 'is-active' => request()->routeIs($routeName, $routeName.'.show')])
+                           href="{{ route($routeName) }}" @if (request()->routeIs($routeName, $routeName.'.show')) aria-current="page" @endif>{{ $label }}</a>
+                    @endforeach
                     <a @class(['portal-nav__link', 'is-active' => request()->routeIs('dine-in.bookings')])
                        href="{{ route('dine-in.bookings') }}" @if (request()->routeIs('dine-in.bookings')) aria-current="page" @endif>
                         Bookings
@@ -109,6 +114,9 @@
                     <summary aria-label="Open outlet staff navigation"><span aria-hidden="true">☰</span><span>Menu</span></summary>
                     <nav class="portal-mobile-nav__panel" aria-label="Outlet staff navigation">
                         <a href="{{ route('staff.dashboard') }}">Dashboard</a>
+                        @foreach ($staffReadLinks as $routeName => $label)
+                            <a href="{{ route($routeName) }}" @if (request()->routeIs($routeName, $routeName.'.show')) aria-current="page" @endif>{{ $label }}</a>
+                        @endforeach
                         <a href="{{ route('dine-in.bookings') }}">Bookings</a>
                         <a href="{{ route('staff.inventory') }}">Inventory</a>
                         <a href="{{ route('walk-in.checkout') }}">Walk-in checkout</a>

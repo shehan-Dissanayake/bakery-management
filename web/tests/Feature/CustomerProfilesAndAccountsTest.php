@@ -58,7 +58,10 @@ class CustomerProfilesAndAccountsTest extends TestCase
         $this->actingAs($customer)
             ->get(route('customer.profile'))
             ->assertOk()
-            ->assertSeeText('Your profile.')
+            ->assertSeeText('My account.')
+            ->assertSee('customer@example.test')
+            ->assertSee('Customer since')
+            ->assertSee('Orders placed')
             ->assertSee('+94773333333')
             ->assertSee('View my orders');
         $this->get(route('customer.orders'))
@@ -99,10 +102,30 @@ class CustomerProfilesAndAccountsTest extends TestCase
         $this->createOrder($secondProfileId, 'ORD-SECOND', '+94772222222');
         $this->createOrder(null, 'ORD-HISTORIC', '+94771111111');
 
+        foreach (['ORD-FIRST' => 'Plain Bun', 'ORD-SECOND' => 'Private Pastry'] as $reference => $name) {
+            $productId = DB::table('products')->insertGetId(['name' => $name], 'product_id');
+            $variantId = DB::table('product_variants')->insertGetId([
+                'product_id' => $productId,
+                'weight_grams' => 60,
+            ], 'variant_id');
+            DB::table('customer_order_lines')->insert([
+                'order_id' => DB::table('customer_orders')->where('order_reference', $reference)->value('order_id'),
+                'variant_id' => $variantId,
+                'quantity_ordered' => 3,
+                'selling_unit_price' => 60,
+            ]);
+        }
+
         $this->actingAs($firstUser)
             ->get(route('customer.orders'))
             ->assertOk()
-            ->assertSee($firstOrder)
+            ->assertSee('ORD-00001')
+            ->assertSee('Plain Bun')
+            ->assertSeeText('3 × Rs. 60.00')
+            ->assertSeeText('Rs. 180.00')
+            ->assertDontSee('Private Pastry')
+            ->assertDontSee('ORD-00002')
+            ->assertDontSee($firstOrder)
             ->assertDontSee('ORD-SECOND')
             ->assertDontSee('ORD-HISTORIC');
 
@@ -217,6 +240,23 @@ class CustomerProfilesAndAccountsTest extends TestCase
         Schema::create('dine_in_bookings', function (Blueprint $table): void {
             $table->bigIncrements('booking_id');
             $table->string('party_name', 150);
+        });
+
+        Schema::create('products', function (Blueprint $table): void {
+            $table->bigIncrements('product_id');
+            $table->string('name', 150);
+        });
+        Schema::create('product_variants', function (Blueprint $table): void {
+            $table->bigIncrements('variant_id');
+            $table->unsignedBigInteger('product_id');
+            $table->decimal('weight_grams', 10, 3);
+        });
+        Schema::create('customer_order_lines', function (Blueprint $table): void {
+            $table->bigIncrements('order_line_id');
+            $table->unsignedBigInteger('order_id');
+            $table->unsignedBigInteger('variant_id');
+            $table->unsignedInteger('quantity_ordered');
+            $table->decimal('selling_unit_price', 12, 2);
         });
 
         $migration = require base_path('database/migrations/2026_12_08_000000_add_customer_profiles_and_links.php');

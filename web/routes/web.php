@@ -255,6 +255,11 @@ Route::middleware(['auth', 'account.access:OUTLET_STAFF'])->group(function () {
     Route::get('/staff/inventory', [OutletStaffController::class, 'inventory'])
         ->name('staff.inventory');
 
+    Route::get('/staff/orders', [OwnerSessionController::class, 'orders'])->name('staff.orders');
+    Route::get('/staff/orders/{order_reference}', [OwnerSessionController::class, 'orderDetails'])->name('staff.orders.show');
+    Route::get('/staff/catalog', [OwnerCatalogController::class, 'index'])->name('staff.catalog');
+    Route::get('/staff/dining-tables', [OwnerDiningTableController::class, 'index'])->name('staff.dining-tables');
+
 });
 
 Route::post('/staff/logout', [OutletStaffSessionController::class, 'destroy'])

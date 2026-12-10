@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Support\AccountAccess;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -12,18 +13,21 @@ class OwnerDiningTableController extends Controller
 {
     public function index(Request $request): View
     {
-        $this->authorizeOwner($request);
+        $user = $request->user();
+        abort_unless(AccountAccess::allows($user, 'BUSINESS_OWNER', 'OUTLET_STAFF'), 403);
+        $canManage = $user->role === 'BUSINESS_OWNER';
 
-        $outlets = DB::table('outlets')
+        $outlets = $canManage ? DB::table('outlets')
             ->orderBy('outlet_name')
             ->orderBy('outlet_id')
-            ->get(['outlet_id', 'outlet_name', 'is_active']);
+            ->get(['outlet_id', 'outlet_name', 'is_active']) : collect();
         $tables = DB::table('dining_tables as t')
             ->join('outlets as o', 'o.outlet_id', '=', 't.outlet_id')
             ->leftJoin('dine_in_bookings as b', function ($join): void {
                 $join->on('b.dining_table_id', '=', 't.dining_table_id')
                     ->where('b.status', 'SEATED');
             })
+            ->when(! $canManage, fn ($query) => $query->where('t.outlet_id', $user->outlet_id))
             ->orderBy('o.outlet_name')
             ->orderBy('t.table_label')
             ->orderBy('t.dining_table_id')
@@ -42,6 +46,7 @@ class OwnerDiningTableController extends Controller
         return view('owner.dining-tables', [
             'outlets' => $outlets,
             'tables' => $tables,
+            'canManage' => $canManage,
         ]);
     }
 

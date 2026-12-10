@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Support\AccountAccess;
+use App\Support\OrderNumber;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -56,20 +57,45 @@ class OwnerSessionController extends Controller
     {
         $user = $request->user();
 
-        abort_unless($user->role === 'BUSINESS_OWNER' && $user->is_active, 403);
+        abort_unless(AccountAccess::allows($user, 'BUSINESS_OWNER', 'OUTLET_STAFF'), 403);
+        $canManage = $user->role === 'BUSINESS_OWNER';
+        $ordersRoute = $canManage ? 'owner.orders' : 'staff.orders';
+        $outletOrders = DB::table('customer_orders')
+            ->when(! $canManage, fn ($query) => $query->where('fulfilling_outlet_id', $user->outlet_id));
 
-        $orders = DB::table('customer_orders')
+        $statuses = [
+            'SUBMITTED' => 'Submitted',
+            'SOURCING' => 'Sourcing',
+            'CONFIRMED' => 'Confirmed',
+            'FULFILLED' => 'Fulfilled',
+            'CANCELLED' => 'Cancelled',
+        ];
+        $status = $request->query('status');
+        $status = is_string($status) ? strtoupper($status) : null;
+        $status = isset($statuses[$status]) ? $status : null;
+
+        $statusCounts = (clone $outletOrders)
+            ->select('status')
+            ->selectRaw('COUNT(*) AS order_count')
+            ->groupBy('status')
+            ->pluck('order_count', 'status');
+
+        $orders = $outletOrders
             ->select('order_id', 'order_reference', 'status', 'submitted_at')
+            ->when($status !== null, fn ($query) => $query->where('status', $status))
             ->orderByDesc('submitted_at')
             ->orderByDesc('order_id')
             ->paginate(25);
+        if ($status !== null) {
+            $orders->appends(['status' => $status]);
+        }
         $orders->getCollection()->transform(function ($order) {
-            $order->order_number = 'ORD-'.str_pad((string) $order->order_id, 5, '0', STR_PAD_LEFT);
+            $order->order_number = OrderNumber::fromId($order->order_id);
 
             return $order;
         });
 
-        return view('owner.orders', ['orders' => $orders]);
+        return view('owner.orders', compact('orders', 'statuses', 'status', 'statusCounts', 'ordersRoute', 'canManage'));
     }
 
     public function replenishment(Request $request): View
@@ -319,11 +345,13 @@ class OwnerSessionController extends Controller
     {
         $user = $request->user();
 
-        abort_unless($user->role === 'BUSINESS_OWNER' && $user->is_active, 403);
+        abort_unless(AccountAccess::allows($user, 'BUSINESS_OWNER', 'OUTLET_STAFF'), 403);
+        $canManage = $user->role === 'BUSINESS_OWNER';
 
         $order = DB::table('customer_orders as co')
             ->leftJoin('outlets as fulfilling_outlet', 'fulfilling_outlet.outlet_id', '=', 'co.fulfilling_outlet_id')
             ->where('co.order_reference', $order_reference)
+            ->when(! $canManage, fn ($query) => $query->where('co.fulfilling_outlet_id', $user->outlet_id))
             ->first([
                 'co.order_id',
                 'co.order_reference',
@@ -336,7 +364,7 @@ class OwnerSessionController extends Controller
             ]);
 
         abort_if($order === null, 404);
-        $orderNumber = 'ORD-'.str_pad((string) $order->order_id, 5, '0', STR_PAD_LEFT);
+        $orderNumber = OrderNumber::fromId($order->order_id);
 
         $totalMinorUnits = '0';
         $lines = DB::table('customer_order_lines as l')
@@ -387,6 +415,16 @@ class OwnerSessionController extends Controller
             $reservation = $reservationsByOrderLine->get($line->order_line_id);
             $line->reserved_quantity = $reservation === null ? 0 : (int) $reservation->reserved_quantity;
         });
+
+        if (! $canManage) {
+            return view('owner.order-details', [
+                'order' => $order,
+                'orderNumber' => $orderNumber,
+                'lines' => $lines,
+                'formatted_order_total' => $this->formatMinorUnits($totalMinorUnits),
+                'canManage' => false,
+            ]);
+        }
 
         $variantIds = $lines->pluck('variant_id')->unique()->values();
         $offersByVariant = collect();
@@ -493,6 +531,7 @@ class OwnerSessionController extends Controller
         return view('owner.order-details', [
             'order' => $order,
             'orderNumber' => $orderNumber,
+            'canManage' => true,
             'lines' => $lines,
             'activeOutlets' => $activeOutlets,
             'formatted_order_total' => $this->formatMinorUnits($totalMinorUnits),

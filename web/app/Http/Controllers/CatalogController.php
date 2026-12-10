@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Queries\CurrentCatalogVariants;
+use App\Support\MenuPhoto;
 use Illuminate\View\View;
 
 class CatalogController extends Controller
@@ -19,6 +20,7 @@ class CatalogController extends Controller
             $item->formatted_weight = str_contains($weight, '.')
                 ? rtrim(rtrim($weight, '0'), '.')
                 : $weight;
+            $item->photo = MenuPhoto::pathFor($item->name);
 
             return $item;
         });

@@ -10,6 +10,25 @@ use Tests\TestCase;
 
 class OwnerCatalogManagementTest extends TestCase
 {
+    public function test_staff_can_view_selling_prices_without_catalog_edit_controls(): void
+    {
+        $this->createSchema();
+        Schema::create('outlets', function (Blueprint $table): void {
+            $table->id('outlet_id');
+            $table->boolean('is_active');
+        });
+        $outlet = DB::table('outlets')->insertGetId(['is_active' => true], 'outlet_id');
+        $staff = $this->user('OUTLET_STAFF', true);
+        $staff->forceFill(['outlet_id' => $outlet]);
+        $product = $this->createProduct('Plain Bun');
+        $this->createVariant($product, '60.000', 'PLAIN-BUN', '50.00');
+
+        $this->actingAs($staff)->get(route('staff.catalog'))->assertOk()
+            ->assertSee('Plain Bun')->assertSee('Rs. 50.00')
+            ->assertDontSee('Create a product')->assertDontSee('Save new price')->assertDontSee('Delete product');
+        $this->post(route('owner.catalog.products.store'), ['name' => 'Forbidden product'])->assertForbidden();
+    }
+
     public function test_owner_can_hide_and_restore_a_product_without_changing_its_catalog_records(): void
     {
         $this->createSchema();
