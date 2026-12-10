@@ -241,6 +241,135 @@ class CustomerProfilesAndAccountsTest extends TestCase
             ->assertSee(route('login.store'), false);
     }
 
+    public function test_owner_customer_directory_filters_pages_and_excludes_other_roles(): void
+    {
+        $this->createCustomerHistorySchema();
+        [$customer, $profile] = $this->createCustomer('online@example.test', 'Online Customer', '0771234567');
+        $walkIn = $this->createProfile('Walk-in profile', '0775555555');
+        $details = route('owner.customers.show', $profile);
+        $this->get(route('owner.customers'))->assertRedirect(route('login'));
+        foreach ([$customer, (new User)->forceFill(['role' => 'OUTLET_STAFF', 'is_active' => true]),
+            (new User)->forceFill(['role' => 'SUPPLIER', 'is_active' => true])] as $actor) {
+            $this->actingAs($actor)->get(route('owner.customers'))->assertForbidden();
+            $this->get($details)->assertForbidden();
+            $this->patch(route('owner.customers.update', $profile))->assertForbidden();
+            $this->patch(route('owner.customers.status', $profile))->assertForbidden();
+        }
+
+        for ($i = 0; $i < 21; $i++) {
+            $this->createProfile(sprintf('Sample %02d', $i), sprintf('077800%04d', $i));
+        }
+        $this->actingAs(User::findOrFail($this->createUser('BUSINESS_OWNER', 'owner@example.test')));
+        $this->get(route('owner.customers', ['q' => '077 123 4567', 'type' => 'online', 'status' => 'active']))
+            ->assertOk()->assertSee('Online Customer')->assertDontSee('Walk-in profile')->assertSee($details, false);
+        $filters = ['q' => 'sample', 'type' => 'walk-in'];
+        $response = $this->get(route('owner.customers', $filters))->assertOk()->assertDontSee('Sample 20');
+        $this->assertSame(21, $response->viewData('customers')->total());
+        $this->get($response->viewData('customers')->nextPageUrl())->assertOk()->assertSee('Sample 20')->assertDontSee('Online Customer');
+        $this->get(route('owner.customers.show', $walkIn))->assertOk()->assertSee('Walk-in-only profile')->assertDontSee('Deactivate login');
+        $this->patch(route('owner.customers.status', $walkIn), ['is_active' => false])->assertNotFound();
+    }
+
+    public function test_owner_can_update_profiles_and_revoke_an_existing_customer_session(): void
+    {
+        $this->createCustomerHistorySchema();
+        [$customer, $profile] = $this->createCustomer('online@example.test', 'Online Customer', '0771234567');
+        $this->createProfile('Other customer', '0775555555');
+        $reference = $this->createOrder($profile, 'ORD-snapshot', '+94771234567');
+        $owner = User::findOrFail($this->createUser('BUSINESS_OWNER', 'owner@example.test'));
+        $statusUrl = route('owner.customers.status', $profile);
+        $updateUrl = route('owner.customers.update', $profile);
+
+        $sessionKey = auth()->guard()->getName();
+        $this->withSession([$sessionKey => $customer->getKey()])->get(route('customer.profile'))->assertOk();
+        $this->actingAs($owner)->patch($updateUrl, ['name' => 'Edited customer', 'phone' => '077 555 5555'])
+            ->assertSessionHasErrors('phone');
+        $this->patch($updateUrl, ['name' => 'Edited customer', 'phone' => '077 765 4321', 'user_id' => $owner->getKey()])->assertRedirect();
+        $this->assertDatabaseHas('customer_profiles', [
+            'customer_profile_id' => $profile, 'name' => 'Edited customer', 'normalized_phone' => '+94777654321',
+            'user_id' => $customer->getKey(),
+        ]);
+        $this->assertDatabaseHas('customer_orders', [
+            'order_reference' => $reference, 'customer_name' => 'Order Snapshot', 'customer_phone' => '+94771234567',
+        ]);
+
+        $this->patch($statusUrl, ['is_active' => false])->assertRedirect();
+        $this->get(route('owner.customers', ['status' => 'inactive']))->assertOk()->assertSee('Edited customer')->assertDontSee('Other customer');
+        app('auth')->forgetGuards();
+        $this->get(route('customer.profile'))->assertForbidden();
+        $this->get(route('customer.orders'))->assertForbidden();
+        $this->get(route('catalog.checkout'))->assertForbidden();
+        $this->actingAs($owner)->patch($statusUrl, ['is_active' => true])->assertRedirect();
+        app('auth')->forgetGuards();
+        $this->get(route('customer.profile'))->assertOk()->assertSee('Edited customer');
+    }
+
+    public function test_purchase_history_counts_linked_pos_fulfillment_only_once(): void
+    {
+        $this->createCustomerHistorySchema();
+        $profile = $this->createProfile('History customer', '0771234567');
+        foreach (['ORD-pos', 'ORD-direct', 'ORD-cancelled'] as $reference) {
+            $this->createOrder($profile, $reference, '+94771234567');
+            $order = DB::table('customer_orders')->where('order_reference', $reference);
+            $id = $order->value('order_id');
+            $order->update(['status' => $reference === 'ORD-cancelled' ? 'CANCELLED' : 'FULFILLED']);
+            DB::table('customer_order_lines')->insert([
+                'order_line_id' => $id, 'order_id' => $id, 'variant_id' => 1, 'quantity_ordered' => 2, 'selling_unit_price' => 60,
+            ]);
+        }
+        DB::table('stock_reservations')->insert([
+            'order_line_id' => 2, 'status' => 'FULFILLED', 'closed_at' => '2026-12-08 09:00:00',
+        ]);
+        DB::table('dine_in_bookings')->insert(['booking_id' => 1, 'party_name' => 'Visit snapshot', 'status' => 'COMPLETED']);
+        foreach ([[1, 1, null, '2026-12-09 09:00:00', 105], [2, null, null, '2026-12-07 09:00:00', 55],
+            [3, null, 1, '2026-12-06 09:00:00', 65]] as [$id, $order, $booking, $date, $price]) {
+            DB::table('pos_sales')->insert([
+                'sale_id' => $id, 'outlet_id' => 1, 'order_id' => $order, 'dine_in_booking_id' => $booking,
+                'customer_profile_id' => $profile, 'sold_at' => $date,
+            ]);
+            DB::table('pos_sale_lines')->insert(['sale_id' => $id, 'quantity_sold' => 1, 'actual_unit_price' => $price]);
+        }
+        $this->actingAs(User::findOrFail($this->createUser('BUSINESS_OWNER', 'owner@example.test')));
+        $row = $this->get(route('owner.customers'))->assertOk()->viewData('customers')->items()[0];
+        $this->assertSame(4, (int) $row->purchase_count);
+        $this->assertSame('2026-12-09 09:00:00', $row->last_purchase_at);
+        $this->get(route('owner.customers.show', $profile))->assertOk()->assertSee('Cancelled')
+            ->assertSee('Rs. 105.00')->assertSee('Rs. 120.00')->assertSee('Rs. 55.00')->assertSee('Rs. 65.00')
+            ->assertSee('Dine-in')->assertSee('Takeaway')->assertSee('Dec 8, 2026')->assertDontSee('SALE-00001');
+        $this->patch(route('owner.customers.update', $profile), ['name' => 'Updated customer', 'phone' => '0777654321'])
+            ->assertRedirect();
+        $this->assertDatabaseHas('pos_sales', ['sale_id' => 3, 'customer_profile_id' => $profile, 'dine_in_booking_id' => 1]);
+        $this->assertDatabaseHas('pos_sale_lines', ['sale_id' => 3, 'quantity_sold' => 1, 'actual_unit_price' => 65]);
+        $this->assertDatabaseHas('dine_in_bookings', ['booking_id' => 1, 'party_name' => 'Visit snapshot']);
+    }
+
+    private function createCustomerHistorySchema(): void
+    {
+        $this->createSchema();
+        Schema::table('dine_in_bookings', fn (Blueprint $table) => $table->string('status')->nullable());
+        Schema::create('stock_reservations', function (Blueprint $table): void {
+            $table->unsignedBigInteger('order_line_id');
+            $table->string('status');
+            $table->dateTime('closed_at')->nullable();
+        });
+        Schema::create('outlets', function (Blueprint $table): void {
+            $table->id('outlet_id');
+            $table->string('outlet_name');
+        });
+        Schema::create('pos_sales', function (Blueprint $table): void {
+            $table->id('sale_id');
+            $table->unsignedBigInteger('outlet_id');
+            $table->unsignedBigInteger('order_id')->nullable();
+            $table->dateTime('sold_at');
+        });
+        Schema::create('pos_sale_lines', function (Blueprint $table): void {
+            $table->unsignedBigInteger('sale_id');
+            $table->unsignedInteger('quantity_sold');
+            $table->decimal('actual_unit_price', 12, 2);
+        });
+        (require database_path('migrations/2026_12_09_000000_add_walk_in_links_to_pos_sales.php'))->up();
+    }
+
     private function createSchema(): void
     {
         Schema::create('users', function (Blueprint $table): void {

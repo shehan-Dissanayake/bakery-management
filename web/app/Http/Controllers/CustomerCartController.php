@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Queries\CurrentCatalogVariants;
 use App\Support\AccountAccess;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -22,7 +23,7 @@ class CustomerCartController extends Controller
 
     private const CART_ID_KEY = 'customer_cart_id';
 
-    public function add(Request $request): RedirectResponse
+    public function add(Request $request): JsonResponse|RedirectResponse
     {
         $data = $request->validate([
             'variant_id' => ['required', 'integer', 'min:1'],
@@ -48,6 +49,13 @@ class CustomerCartController extends Controller
         $cart[$variantId] = $quantity;
         $this->saveCart($cart);
         $this->invalidateReview();
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'cart_count' => array_sum($cart),
+                'message' => 'Item added to your cart.',
+            ]);
+        }
 
         return redirect()
             ->route('catalog.index')

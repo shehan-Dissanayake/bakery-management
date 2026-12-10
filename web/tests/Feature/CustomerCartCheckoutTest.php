@@ -136,6 +136,22 @@ class CustomerCartCheckoutTest extends TestCase
         $this->assertSame([$plainBunId => 4], session('customer_cart'));
     }
 
+    public function test_cart_additions_return_the_updated_count_for_storefront_requests(): void
+    {
+        $this->createSchema();
+        $plain = $this->createVariant('Plain Bun', '60.000', 'PLAIN-60', '45.00');
+        $chocolate = $this->createVariant('Chocolate Bun', '100.000', 'CHOCO-100', '90.00');
+        $url = route('catalog.cart.add');
+
+        $this->postJson($url, ['variant_id' => $plain, 'quantity' => 2])
+            ->assertOk()->assertJsonPath('cart_count', 2);
+        $this->postJson($url, ['variant_id' => $chocolate, 'quantity' => 3])
+            ->assertOk()->assertJsonPath('cart_count', 5);
+        $this->postJson($url, ['variant_id' => $plain, 'quantity' => 99])
+            ->assertUnprocessable()->assertJsonValidationErrors('quantity');
+        $this->assertSame([$plain => 2, $chocolate => 3], session('customer_cart'));
+    }
+
     public function test_price_changes_are_shown_for_review_before_checkout(): void
     {
         $this->createSchema();

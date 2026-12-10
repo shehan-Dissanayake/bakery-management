@@ -8,7 +8,7 @@
                 <h1 id="menu-title">On the <em>menu.</em></h1>
                 <p class="store-intro__copy">The current bakery selection, in the sizes and prices available today.</p>
             </div>
-            <a class="store-text-link" href="{{ route('catalog.cart') }}">
+            <a class="store-text-link" href="{{ route('catalog.cart') }}" data-cart-link>
                 View your cart <span class="cart-count">{{ $cartCount }}</span>
             </a>
         </div>

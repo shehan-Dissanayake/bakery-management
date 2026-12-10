@@ -23,7 +23,7 @@
 
         <nav class="desktop-nav" aria-label="Main navigation">
             <a href="{{ route('catalog.index') }}">Menu</a>
-            <a class="cart-link" href="{{ route('catalog.cart') }}">
+            <a class="cart-link" href="{{ route('catalog.cart') }}" data-cart-link>
                 Cart <span class="cart-count" aria-label="{{ $cartCount }} items in cart">{{ $cartCount }}</span>
             </a>
             <x-storefront.account-nav />
@@ -36,7 +36,7 @@
             </summary>
             <nav class="mobile-menu" aria-label="Mobile navigation">
                 <a href="{{ route('catalog.index') }}">Menu <span aria-hidden="true">↗</span></a>
-                <a href="{{ route('catalog.cart') }}">Cart <span class="mobile-cart-count">{{ $cartCount }}</span></a>
+                <a href="{{ route('catalog.cart') }}" data-cart-link>Cart <span class="mobile-cart-count">{{ $cartCount }}</span></a>
                 <x-storefront.account-nav :mobile="true" />
             </nav>
         </details>

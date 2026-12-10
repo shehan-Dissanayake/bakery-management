@@ -729,6 +729,46 @@ summary {
     white-space: nowrap;
 }
 
+.customer-directory {
+    margin: 1rem 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.customer-directory li {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.6rem 1rem;
+    padding-block: 0.85rem;
+    border-top: 1px solid var(--portal-line);
+}
+
+.customer-directory li > div,
+.customer-account-email {
+    overflow-wrap: anywhere;
+}
+
+.customer-directory .portal-status {
+    margin-block: 0.25rem;
+}
+
+@media (max-width: 700px) {
+    .customer-directory li {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .customer-directory li > a {
+        justify-self: start;
+    }
+}
+
+@media (max-width: 380px) {
+    .customer-directory li {
+        grid-template-columns: 1fr;
+    }
+}
+
 .outlet-directory {
     margin: 1rem 0 0;
     padding: 0;
