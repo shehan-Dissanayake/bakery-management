@@ -5,8 +5,8 @@
         <p class="eyebrow"><span class="eyebrow-number">04</span> Your order history</p>
         <div class="store-intro__row">
             <div>
-                <h1 id="orders-title">Made <em>for you.</em></h1>
-                <p class="store-intro__copy">Orders linked to your customer profile.</p>
+                <h1 id="orders-title">My <em>orders.</em></h1>
+                <p class="store-intro__copy">See what you ordered, what it cost, and its current status.</p>
             </div>
             <a class="store-text-link" href="{{ route('customer.profile') }}">Back to your profile <span aria-hidden="true">↗</span></a>
         </div>
@@ -23,14 +23,40 @@
         <section class="customer-order-list reveal" aria-label="Your orders">
             @foreach ($orders as $order)
                 <article class="customer-order-card">
-                    <div>
-                        <p class="eyebrow">Order reference</p>
-                        <h2>{{ $order->order_reference }}</h2>
-                    </div>
-                    <p class="customer-order-card__status">{{ str_replace('_', ' ', ucfirst(strtolower($order->status))) }}</p>
-                    <time datetime="{{ \Illuminate\Support\Carbon::parse($order->submitted_at)->toIso8601String() }}">
-                        {{ \Illuminate\Support\Carbon::parse($order->submitted_at)->format('M j, Y · g:i a') }}
-                    </time>
+                    <header class="customer-order-card__heading">
+                        <div>
+                            <h2>{{ $order->number }}</h2>
+                            <time datetime="{{ \Illuminate\Support\Carbon::parse($order->submitted_at)->toIso8601String() }}">
+                                {{ \Illuminate\Support\Carbon::parse($order->submitted_at)->format('M j, Y · g:i a') }}
+                            </time>
+                        </div>
+                        <span class="customer-order-card__status" data-status="{{ strtolower($order->status) }}">
+                            {{ ucfirst(strtolower($order->status)) }}
+                        </span>
+                    </header>
+
+                    @if ($order->items->isEmpty())
+                        <p>Item details are unavailable for this order.</p>
+                    @else
+                        <ul class="customer-order-card__items">
+                            @foreach ($order->items as $item)
+                                <li>
+                                    <div>
+                                        <strong>{{ $item->product_name ?? 'Bakery item' }}</strong>
+                                        @if ($item->weight_grams !== null)
+                                            <span> · {{ rtrim(rtrim(number_format((float) $item->weight_grams, 3, '.', ''), '0'), '.') }} g</span>
+                                        @endif
+                                        <small>{{ $item->quantity_ordered }} × Rs. {{ number_format((float) $item->selling_unit_price, 2) }}</small>
+                                    </div>
+                                    <span>Rs. {{ number_format((float) $item->line_total, 2) }}</span>
+                                </li>
+                            @endforeach
+                        </ul>
+                        <p class="customer-order-card__total">
+                            <span>Order total</span>
+                            <strong>Rs. {{ number_format($order->total, 2) }}</strong>
+                        </p>
+                    @endif
                 </article>
             @endforeach
             @if ($orders->hasPages())

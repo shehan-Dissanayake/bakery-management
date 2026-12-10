@@ -366,6 +366,10 @@ summary {
     margin-bottom: 0.65rem;
 }
 
+.portal-order-item--read-only {
+    grid-template-columns: minmax(0, 1fr);
+}
+
 .portal-order-item__numbers {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr));
@@ -754,6 +758,42 @@ summary {
 .portal-status--occupied {
     border-color: #d7aaa5;
     background: #f5e6e2;
+    color: #702c2b;
+}
+
+.portal-order-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.portal-order-filters .portal-button[aria-current] {
+    background: var(--portal-espresso);
+    color: var(--portal-paper);
+}
+
+.portal-order-filters__count {
+    font-variant-numeric: tabular-nums;
+}
+
+.portal-status--order-submitted,
+.portal-status--order-sourcing {
+    background: var(--portal-amber-soft);
+    color: var(--portal-amber);
+}
+
+.portal-status--order-confirmed {
+    background: #e8eff5;
+    color: #28485e;
+}
+
+.portal-status--order-fulfilled {
+    background: var(--portal-green-soft);
+    color: var(--portal-green);
+}
+
+.portal-status--order-cancelled {
+    background: var(--portal-red-soft);
     color: #702c2b;
 }
 

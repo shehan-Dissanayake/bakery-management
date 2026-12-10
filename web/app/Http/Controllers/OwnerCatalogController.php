@@ -19,7 +19,9 @@ class OwnerCatalogController extends Controller
 {
     public function index(Request $request): View
     {
-        $this->activeOwner($request);
+        $user = $request->user();
+        abort_unless(AccountAccess::allows($user, 'BUSINESS_OWNER', 'OUTLET_STAFF'), 403);
+        $canManage = $user->role === 'BUSINESS_OWNER';
 
         $currentPrices = DB::table('retail_prices')
             ->select('variant_id')
@@ -62,6 +64,10 @@ class OwnerCatalogController extends Controller
                 return $variant;
             });
 
+        if (! $canManage) {
+            return view('owner.catalog', compact('variants', 'canManage'));
+        }
+
         $menuVisibilityAvailable = Schema::hasColumn('products', 'is_on_menu');
         $products = DB::table('products')
             ->orderBy('name')
@@ -69,6 +75,7 @@ class OwnerCatalogController extends Controller
             ->get(['product_id', 'name', 'is_active', $menuVisibilityAvailable ? 'is_on_menu' : DB::raw('1 as is_on_menu')]);
 
         return view('owner.catalog', [
+            'canManage' => true,
             'products' => $products->where('is_active', true),
             'managedProducts' => $products,
             'menuVisibilityAvailable' => $menuVisibilityAvailable,

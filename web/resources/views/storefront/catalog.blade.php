@@ -27,6 +27,7 @@
                 <x-storefront.product-card :item="$item" :index="$loop->index" />
             @endforeach
         </section>
+        <p class="product-photo-note">Menu photos are illustrative.</p>
 
         <nav class="store-pagination" aria-label="Catalog pages">
             {{ $items->links() }}

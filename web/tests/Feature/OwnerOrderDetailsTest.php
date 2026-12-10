@@ -10,6 +10,72 @@ use Tests\TestCase;
 
 class OwnerOrderDetailsTest extends TestCase
 {
+    public function test_staff_can_read_orders_only_at_their_assigned_outlet(): void
+    {
+        $this->createOrderTables();
+        $outlet = $this->createOutlet('Staff outlet');
+        $otherOutlet = $this->createOutlet('Other outlet');
+        $staff = new User;
+        $staff->forceFill(['role' => 'OUTLET_STAFF', 'is_active' => true, 'outlet_id' => $outlet]);
+
+        foreach (['LOCAL' => $outlet, 'OTHER' => $otherOutlet, 'UNASSIGNED' => null] as $reference => $outletId) {
+            DB::table('customer_orders')->insert([
+                'order_reference' => $reference,
+                'status' => 'CONFIRMED',
+                'submitted_at' => now(),
+                'customer_name' => 'Test customer',
+                'customer_phone' => '+94771234567',
+                'fulfilling_outlet_id' => $outletId,
+            ]);
+        }
+
+        $this->actingAs($staff)->get(route('staff.orders', ['status' => 'CONFIRMED']))
+            ->assertOk()
+            ->assertSee(route('staff.orders.show', 'LOCAL'), false)
+            ->assertDontSee(route('staff.orders.show', 'OTHER'), false)
+            ->assertDontSee(route('staff.orders.show', 'UNASSIGNED'), false);
+        $this->get(route('staff.orders.show', 'LOCAL'))->assertOk()
+            ->assertDontSee('Mark as fulfilled')->assertDontSee('Cancel order')->assertDontSee('POS import reference');
+        $this->get(route('staff.orders.show', 'OTHER'))->assertNotFound();
+        $this->get(route('staff.orders.show', 'UNASSIGNED'))->assertNotFound();
+        $this->post(route('owner.orders.fulfill', 'LOCAL'))->assertForbidden();
+    }
+
+    public function test_owner_can_filter_orders_by_status_across_pages(): void
+    {
+        $this->createOrdersTable();
+
+        foreach (['SUBMITTED', 'SOURCING', ...array_fill(0, 26, 'CONFIRMED'), 'FULFILLED', 'CANCELLED'] as $index => $status) {
+            DB::table('customer_orders')->insert([
+                'order_reference' => 'ORDER-'.$index,
+                'status' => $status,
+                'submitted_at' => '2026-12-04 10:00:00',
+                'customer_name' => 'Test customer',
+                'customer_phone' => '+94771234567',
+            ]);
+        }
+
+        $this->actingAs($this->owner())
+            ->get(route('owner.orders', ['status' => 'CONFIRMED']))
+            ->assertOk()
+            ->assertSee('Confirmed orders')
+            ->assertSee('status=CONFIRMED&amp;page=2', false)
+            ->assertSee('ORD-00028')
+            ->assertDontSee('ORD-00003')
+            ->assertDontSee('ORD-00030');
+
+        $this->get(route('owner.orders', ['status' => 'CONFIRMED', 'page' => 2]))
+            ->assertOk()
+            ->assertSee('ORD-00003')
+            ->assertDontSee('ORD-00001')
+            ->assertDontSee('ORD-00028');
+
+        $this->get(route('owner.orders', ['status' => 'invalid']))
+            ->assertOk()
+            ->assertSee('All orders')
+            ->assertSee('ORD-00030');
+    }
+
     public function test_guest_is_redirected_to_sign_in_before_order_lookup(): void
     {
         $this->get(route('owner.orders.show', ['order_reference' => 'UNKNOWN']))

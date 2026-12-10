@@ -47,18 +47,6 @@
         @yield('content')
     </main>
 
-    <footer class="site-footer store-footer">
-        <a class="wordmark footer-wordmark" href="{{ route('storefront.home') }}">
-            <span class="wordmark-mark" aria-hidden="true">f.</span>
-            <span>{{ $brandName }}</span>
-        </a>
-        <p>Something good, made to be shared.</p>
-        <nav aria-label="Footer navigation">
-            <a href="{{ route('catalog.index') }}">Menu</a>
-            <a href="{{ route('catalog.cart') }}">Cart</a>
-            <a href="{{ route('customer.login') }}">Customer sign in</a>
-        </nav>
-        <span class="footer-endmark" aria-hidden="true">✳</span>
-    </footer>
+    <x-storefront.footer :brand-name="$brandName" />
 </body>
 </html>

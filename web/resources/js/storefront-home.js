@@ -81,7 +81,7 @@ if (hero) {
 const slideshow = document.querySelector('[data-hero-slideshow]');
 
 if (slideshow && 'IntersectionObserver' in window && 'animate' in Element.prototype) {
-    const photos = [...slideshow.querySelectorAll('.hero-finale-photos img')];
+    const slides = [...slideshow.querySelectorAll('[data-showcase-slide]')];
     let active = 0;
     let visible = false;
     let rotating = false;
@@ -95,19 +95,19 @@ if (slideshow && 'IntersectionObserver' in window && 'animate' in Element.protot
     function schedulePhoto() {
         window.clearTimeout(timer);
         if (canRotate() && !rotating) {
-            photos[(active + 1) % photos.length].loading = 'eager';
+            slides[(active + 1) % slides.length].querySelector('img').loading = 'eager';
             timer = window.setTimeout(advancePhoto, 2000);
         }
     }
 
     async function advancePhoto() {
         rotating = true;
-        const next = (active + 1) % photos.length;
-        const outgoing = photos[active];
-        const incoming = photos[next];
+        const next = (active + 1) % slides.length;
+        const outgoing = slides[active];
+        const incoming = slides[next];
 
         try {
-            await incoming.decode();
+            await incoming.querySelector('img').decode();
             if (!canRotate()) {
                 return;
             }
@@ -140,7 +140,7 @@ if (slideshow && 'IntersectionObserver' in window && 'animate' in Element.protot
         schedulePhoto();
     }, { threshold: 0.45 });
 
-    photoObserver.observe(slideshow.querySelector('.hero-finale-photos'));
+    photoObserver.observe(slideshow);
     motionPreference.addEventListener('change', () => {
         if (motionPreference.matches) {
             animations.forEach((animation) => animation.finish());

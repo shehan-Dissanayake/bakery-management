@@ -73,6 +73,13 @@ class DineInTableBookingTest extends TestCase
             ->assertSee('Central-1')
             ->assertDontSee('Harbor-1');
 
+        $this->get(route('staff.dining-tables'))->assertOk()
+            ->assertSee('Central-1')->assertDontSee('Harbor-1')
+            ->assertDontSee('Edit seats')->assertDontSee('Add a table');
+        $this->patch(route('owner.dining-tables.capacity', $firstTableId), ['new_seating_capacity' => 8])->assertForbidden();
+        $this->actingAs($staffAtClosedOutlet)->get(route('staff.dining-tables'))->assertForbidden();
+        $this->actingAs($firstStaff);
+
         $this->actingAs($firstStaff)
             ->get(route('dine-in.bookings', ['outlet_id' => $secondOutletId]))
             ->assertForbidden();
