@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\CustomerProfile;
 use App\Models\User;
+use App\Services\UpdateCustomerProfile;
 use App\Support\AccountAccess;
 use App\Support\OrderNumber;
 use App\Support\SriLankanMobilePhone;
@@ -183,55 +184,10 @@ class CustomerAccountController extends Controller
         ]);
     }
 
-    public function updateProfile(Request $request): RedirectResponse
+    public function updateProfile(Request $request, UpdateCustomerProfile $updateProfile): RedirectResponse
     {
         $profile = $this->customerProfile($request);
-        $data = $request->validate([
-            'name' => ['required', 'string', 'max:150'],
-            'phone' => ['required', 'string', 'max:32'],
-        ]);
-        $normalizedPhone = SriLankanMobilePhone::normalize($data['phone']);
-
-        if ($normalizedPhone === null) {
-            throw ValidationException::withMessages([
-                'phone' => 'Enter a Sri Lankan mobile number in 07XXXXXXXX or +947XXXXXXXX format.',
-            ]);
-        }
-
-        $otherProfile = DB::table('customer_profiles')
-            ->where('normalized_phone', $normalizedPhone)
-            ->where('customer_profile_id', '!=', $profile->customer_profile_id)
-            ->exists();
-
-        if ($otherProfile) {
-            throw ValidationException::withMessages([
-                'phone' => 'This phone number belongs to another customer profile and cannot be linked without verification.',
-            ]);
-        }
-
-        try {
-            DB::table('customer_profiles')
-                ->where('customer_profile_id', $profile->customer_profile_id)
-                ->update([
-                    'name' => trim($data['name']),
-                    'phone' => $normalizedPhone,
-                    'normalized_phone' => $normalizedPhone,
-                    'updated_at' => now(),
-                ]);
-        } catch (UniqueConstraintViolationException $exception) {
-            if (
-                DB::table('customer_profiles')
-                    ->where('normalized_phone', $normalizedPhone)
-                    ->where('customer_profile_id', '!=', $profile->customer_profile_id)
-                    ->exists()
-            ) {
-                throw ValidationException::withMessages([
-                    'phone' => 'This phone number belongs to another customer profile and cannot be linked without verification.',
-                ]);
-            }
-
-            throw $exception;
-        }
+        $updateProfile->handle($request, (int) $profile->customer_profile_id);
 
         return redirect()
             ->route('customer.profile')

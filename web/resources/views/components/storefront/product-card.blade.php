@@ -8,7 +8,7 @@
         <img class="product-card__photo" src="{{ asset($item->photo) }}" alt=""
              width="800" height="520" @if ($index >= 3) loading="lazy" @endif decoding="async">
     </div>
-    <form class="product-card__form" method="POST" action="{{ route('catalog.cart.add') }}">
+    <form class="product-card__form" method="POST" action="{{ route('catalog.cart.add') }}" data-add-to-cart>
         @csrf
         <input type="hidden" name="variant_id" value="{{ $item->variant_id }}">
         <label for="catalog-quantity-{{ $item->variant_id }}">Quantity</label>
@@ -20,5 +20,6 @@
                 Add to cart <span aria-hidden="true">+</span>
             </button>
         </div>
+        <p class="product-card__feedback" role="status" aria-atomic="true" data-cart-feedback></p>
     </form>
 </article>

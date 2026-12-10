@@ -39,6 +39,8 @@
                        href="{{ route('owner.users') }}" @if (request()->routeIs('owner.users*')) aria-current="page" @endif>
                         Staff &amp; suppliers
                     </a>
+                    <a @class(['portal-nav__link', 'is-active' => request()->routeIs('owner.customers*')])
+                       href="{{ route('owner.customers') }}" @if (request()->routeIs('owner.customers')) aria-current="page" @endif>Customers</a>
                     <a @class(['portal-nav__link', 'is-active' => request()->routeIs('owner.catalog*')])
                        href="{{ route('owner.catalog') }}" @if (request()->routeIs('owner.catalog*')) aria-current="page" @endif>
                         Catalog
@@ -70,6 +72,7 @@
                     <nav class="portal-mobile-nav__panel" aria-label="Owner navigation">
                         <a href="{{ route('owner.orders') }}">Orders</a>
                         <a href="{{ route('owner.users') }}">Staff &amp; suppliers</a>
+                        <a href="{{ route('owner.customers') }}">Customers</a>
                         <a href="{{ route('owner.catalog') }}">Catalog</a>
                         <a href="{{ route('owner.inventory') }}">Inventory</a>
                         <a href="{{ route('owner.outlets') }}">Outlets</a>

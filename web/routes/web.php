@@ -14,6 +14,7 @@ use App\Http\Controllers\OwnerOutletController;
 use App\Http\Controllers\OwnerPosSaleImportController;
 use App\Http\Controllers\OwnerSessionController;
 use App\Http\Controllers\OwnerUserManagementController;
+use App\Http\Controllers\OwnerCustomerController;
 use App\Http\Controllers\StockAdjustmentController;
 use App\Http\Controllers\StorefrontHomeController;
 use App\Http\Controllers\SupplierOfferController;
@@ -111,6 +112,14 @@ Route::middleware(['auth', 'account.access:BUSINESS_OWNER'])->group(function () 
 
     Route::get('/owner/users', [OwnerUserManagementController::class, 'index'])
         ->name('owner.users');
+
+    Route::get('/owner/customers', [OwnerCustomerController::class, 'index'])->name('owner.customers');
+    Route::get('/owner/customers/{customer}', [OwnerCustomerController::class, 'show'])
+        ->whereNumber('customer')->name('owner.customers.show');
+    Route::patch('/owner/customers/{customer}', [OwnerCustomerController::class, 'update'])
+        ->whereNumber('customer')->name('owner.customers.update');
+    Route::patch('/owner/customers/{customer}/status', [OwnerCustomerController::class, 'updateStatus'])
+        ->whereNumber('customer')->name('owner.customers.status');
 
     Route::post('/owner/users', [OwnerUserManagementController::class, 'store'])
         ->name('owner.users.store');

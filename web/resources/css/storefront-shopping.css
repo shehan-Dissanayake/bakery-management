@@ -280,6 +280,21 @@
     font-variant-numeric: tabular-nums;
 }
 
+.product-card__feedback {
+    margin: 0;
+    min-height: 1.4em;
+    font-size: 0.875rem;
+}
+
+.product-card__feedback[data-error] {
+    color: #952f39;
+}
+
+.product-card__actions .store-button:disabled {
+    opacity: 0.7;
+    cursor: wait;
+}
+
 .product-card__actions input {
     width: 3.75rem;
 }
