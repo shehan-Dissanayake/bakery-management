@@ -90,9 +90,9 @@
             </div>
 
             <div class="portal-form__actions">
-                <a class="portal-button" href="{{ route('walk-in.checkout', ['outlet_id' => $sale->outlet_id]) }}">Start another sale</a>
-                @if ($sale->dine_in_booking_id !== null)
-                    <a class="portal-button portal-button--quiet" href="{{ route('dine-in.bookings', ['outlet_id' => $sale->outlet_id]) }}">View dine-in bookings</a>
+                <a class="portal-button" href="{{ route('walk-in.checkout', ['outlet_id' => $sale->outlet_is_active ? $sale->outlet_id : null]) }}">Start another sale</a>
+                @if ($sale->dine_in_booking_id !== null && $sale->outlet_is_active)
+                    <a class="portal-button portal-button--quiet" href="{{ route('walk-in.checkout', ['outlet_id' => $sale->outlet_id, 'section' => 'tables']) }}">View tables and visits</a>
                 @endif
             </div>
         </section>

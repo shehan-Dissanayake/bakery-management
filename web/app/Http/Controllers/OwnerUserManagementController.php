@@ -19,11 +19,13 @@ class OwnerUserManagementController extends Controller
     public function index(Request $request): View
     {
         $this->authorizeOwner($request);
+        $filters = $request->validate(['outlet_id' => ['nullable', 'integer', 'min:1', 'exists:outlets,outlet_id']]);
 
         $accounts = DB::table('users as u')
             ->leftJoin('outlets as o', 'o.outlet_id', '=', 'u.outlet_id')
             ->leftJoin('suppliers as s', 's.supplier_id', '=', 'u.supplier_id')
             ->whereIn('u.role', self::MANAGED_ROLES)
+            ->when(isset($filters['outlet_id']), fn ($query) => $query->where('u.outlet_id', $filters['outlet_id']))
             ->orderBy('u.role')
             ->orderBy('u.email')
             ->get([
@@ -41,6 +43,7 @@ class OwnerUserManagementController extends Controller
 
         return view('owner.users', [
             'accounts' => $accounts,
+            'filteredOutletId' => $filters['outlet_id'] ?? null,
             'outlets' => DB::table('outlets')
                 ->where('is_active', true)
                 ->orderBy('outlet_name')
@@ -86,6 +89,11 @@ class OwnerUserManagementController extends Controller
         ]);
 
         DB::transaction(function () use ($data): void {
+            if ($data['account_type'] === 'OUTLET_STAFF' && DB::table('outlets')
+                ->where('outlet_id', $data['outlet_id'])->where('is_active', true)->lockForUpdate()->first() === null) {
+                throw ValidationException::withMessages(['outlet_id' => 'Select an active outlet.']);
+            }
+
             DB::table('users')->insert([
                 'email' => $data['email'],
                 'password_hash' => Hash::make($data['password']),

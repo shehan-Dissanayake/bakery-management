@@ -49,6 +49,9 @@
 
         <section class="portal-panel">
             <h2>Tables by outlet</h2>
+            @if ($filteredOutletId)
+                <p>Filtered by outlet · <a href="{{ route('owner.dining-tables') }}">Show all tables</a></p>
+            @endif
             @if ($tables->isEmpty())
                 <p>No dining tables have been configured.</p>
             @else

@@ -9,7 +9,8 @@ use App\Http\Controllers\OutletStaffController;
 use App\Http\Controllers\OutletStaffSessionController;
 use App\Http\Controllers\OwnerCatalogController;
 use App\Http\Controllers\OwnerDiningTableController;
-use App\Http\Controllers\OwnerInventoryController;
+use App\Http\Controllers\InventoryController;
+use App\Http\Controllers\OwnerOutletController;
 use App\Http\Controllers\OwnerPosSaleImportController;
 use App\Http\Controllers\OwnerSessionController;
 use App\Http\Controllers\OwnerUserManagementController;
@@ -118,8 +119,21 @@ Route::middleware(['auth', 'account.access:BUSINESS_OWNER'])->group(function () 
         ->whereNumber('user_id')
         ->name('owner.users.status');
 
-    Route::get('/owner/inventory', [OwnerInventoryController::class, 'index'])
+    Route::get('/owner/inventory', [InventoryController::class, 'index'])
         ->name('owner.inventory');
+    Route::get('/owner/inventory/outlets/{outlet}/variants/{variant}/batches', [InventoryController::class, 'batches'])
+        ->whereNumber(['outlet', 'variant'])->name('owner.inventory.batches');
+
+    Route::get('/owner/outlets', [OwnerOutletController::class, 'index'])->name('owner.outlets');
+    Route::post('/owner/outlets', [OwnerOutletController::class, 'store'])->name('owner.outlets.store');
+    Route::get('/owner/outlets/{outlet}', [OwnerOutletController::class, 'show'])
+        ->whereNumber('outlet')->name('owner.outlets.show');
+    Route::patch('/owner/outlets/{outlet}', [OwnerOutletController::class, 'update'])
+        ->whereNumber('outlet')->name('owner.outlets.update');
+    Route::patch('/owner/outlets/{outlet}/status', [OwnerOutletController::class, 'updateStatus'])
+        ->whereNumber('outlet')->name('owner.outlets.status');
+    Route::delete('/owner/outlets/{outlet}', [OwnerOutletController::class, 'destroy'])
+        ->whereNumber('outlet')->name('owner.outlets.destroy');
 
     Route::get('/owner/replenishment', [OwnerSessionController::class, 'replenishment'])
         ->name('owner.replenishment');
@@ -194,6 +208,8 @@ Route::middleware(['auth', 'account.access:BUSINESS_OWNER,OUTLET_STAFF'])->group
     Route::post('/walk-in/checkout/customer-lookup', [WalkInCheckoutController::class, 'lookupCustomer'])
         ->middleware('throttle:30,1')
         ->name('walk-in.checkout.lookup');
+    Route::post('/walk-in/checkout/customer', [WalkInCheckoutController::class, 'selectCustomer'])
+        ->middleware('throttle:30,1')->name('walk-in.checkout.customer');
 
     Route::post('/walk-in/checkout/review', [WalkInCheckoutController::class, 'review'])
         ->name('walk-in.checkout.review.store');
@@ -208,6 +224,8 @@ Route::middleware(['auth', 'account.access:BUSINESS_OWNER,OUTLET_STAFF'])->group
 
     Route::post('/walk-in/checkout/waiting-list', [WalkInCheckoutController::class, 'storeWaitingList'])
         ->name('walk-in.checkout.waitlist');
+    Route::post('/walk-in/checkout/seat', [WalkInCheckoutController::class, 'seat'])
+        ->name('walk-in.checkout.seat');
 
     Route::get('/walk-in/sales/{sale_id}', [WalkInCheckoutController::class, 'showSale'])
         ->whereNumber('sale_id')
@@ -253,8 +271,10 @@ Route::middleware(['auth', 'account.access:OUTLET_STAFF'])->group(function () {
     Route::get('/staff/dashboard', [OutletStaffController::class, 'dashboard'])
         ->name('staff.dashboard');
 
-    Route::get('/staff/inventory', [OutletStaffController::class, 'inventory'])
+    Route::get('/staff/inventory', [InventoryController::class, 'index'])
         ->name('staff.inventory');
+    Route::get('/staff/inventory/outlets/{outlet}/variants/{variant}/batches', [InventoryController::class, 'batches'])
+        ->whereNumber(['outlet', 'variant'])->name('staff.inventory.batches');
 
     Route::get('/staff/orders', [OwnerSessionController::class, 'orders'])->name('staff.orders');
     Route::get('/staff/orders/{order_reference}', [OwnerSessionController::class, 'orderDetails'])->name('staff.orders.show');

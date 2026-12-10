@@ -16,6 +16,7 @@ class OwnerDiningTableController extends Controller
         $user = $request->user();
         abort_unless(AccountAccess::allows($user, 'BUSINESS_OWNER', 'OUTLET_STAFF'), 403);
         $canManage = $user->role === 'BUSINESS_OWNER';
+        $filters = $canManage ? $request->validate(['outlet_id' => ['nullable', 'integer', 'min:1', 'exists:outlets,outlet_id']]) : [];
 
         $outlets = $canManage ? DB::table('outlets')
             ->orderBy('outlet_name')
@@ -28,6 +29,7 @@ class OwnerDiningTableController extends Controller
                     ->where('b.status', 'SEATED');
             })
             ->when(! $canManage, fn ($query) => $query->where('t.outlet_id', $user->outlet_id))
+            ->when(isset($filters['outlet_id']), fn ($query) => $query->where('t.outlet_id', $filters['outlet_id']))
             ->orderBy('o.outlet_name')
             ->orderBy('t.table_label')
             ->orderBy('t.dining_table_id')
@@ -47,6 +49,7 @@ class OwnerDiningTableController extends Controller
             'outlets' => $outlets,
             'tables' => $tables,
             'canManage' => $canManage,
+            'filteredOutletId' => $filters['outlet_id'] ?? null,
         ]);
     }
 

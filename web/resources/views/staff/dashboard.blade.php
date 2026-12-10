@@ -16,8 +16,8 @@
         </section>
 
         <nav class="portal-quick-links" aria-label="Outlet staff tasks">
-            <a class="portal-quick-link" href="{{ route('dine-in.bookings') }}">
-                <strong>Dine-in bookings</strong>
+            <a class="portal-quick-link" href="{{ route('walk-in.checkout', ['section' => 'tables']) }}">
+                <strong>Tables and visits</strong>
                 <span>Look up walk-in customers, seat guests, and complete visits →</span>
             </a>
             <a class="portal-quick-link" href="{{ route('staff.inventory') }}">

@@ -85,6 +85,9 @@
             <div class="portal-panel__heading">
                 <div>
                     <h2 id="accounts-title">Existing login accounts</h2>
+                    @if ($filteredOutletId)
+                        <p>Filtered by outlet · <a href="{{ route('owner.users') }}">Show all accounts</a></p>
+                    @endif
                     <p>Inactive accounts and accounts whose assigned business is inactive cannot sign in.</p>
                 </div>
             </div>

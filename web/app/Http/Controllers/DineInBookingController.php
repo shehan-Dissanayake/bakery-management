@@ -8,14 +8,12 @@ use App\Support\SriLankanMobilePhone;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
-use Illuminate\View\View;
 
 class DineInBookingController extends Controller
 {
-    public function index(Request $request): View
+    public function index(Request $request): RedirectResponse
     {
         $user = $this->authorizeBookingAccess($request);
         $filters = $request->validate([
@@ -26,80 +24,15 @@ class DineInBookingController extends Controller
             $user,
             isset($filters['outlet_id']) ? (int) $filters['outlet_id'] : null,
         );
-        $outlets = $this->authorizedOutlets($user);
-        $partySize = isset($filters['party_size']) ? (int) $filters['party_size'] : null;
-        $tables = collect();
-        $freeTables = collect();
-        $availableTables = collect();
-        $waitingBookings = collect();
-        $customerLookup = $this->customerLookup($user, $outletId);
+        $lookup = session('dine_in_customer_lookup');
+        $openSale = isset($filters['party_size']) || ($outletId !== null && (int) ($lookup['outlet_id'] ?? 0) === $outletId);
 
-        if ($outletId !== null) {
-            $tables = DB::table('dining_tables as t')
-                ->leftJoin('dine_in_bookings as b', function ($join): void {
-                    $join->on('b.dining_table_id', '=', 't.dining_table_id')
-                        ->where('b.status', 'SEATED');
-                })
-                ->where('t.outlet_id', $outletId)
-                ->where('t.is_active', true)
-                ->orderBy('t.table_label')
-                ->orderBy('t.dining_table_id')
-                ->get([
-                    't.dining_table_id',
-                    't.table_label',
-                    't.seating_capacity',
-                    'b.booking_id as current_booking_id',
-                    'b.party_name as current_party_name',
-                    'b.party_size as current_party_size',
-                    'b.seated_at as current_seated_at',
-                ]);
+        $request->session()->reflash();
 
-            $freeTables = DB::table('dining_tables as t')
-                ->where('t.outlet_id', $outletId)
-                ->where('t.is_active', true)
-                ->whereNotExists(function ($query): void {
-                    $query->selectRaw('1')
-                        ->from('dine_in_bookings as occupied')
-                        ->whereColumn('occupied.dining_table_id', 't.dining_table_id')
-                        ->where('occupied.status', 'SEATED');
-                })
-                ->orderBy('t.seating_capacity')
-                ->orderBy('t.table_label')
-                ->orderBy('t.dining_table_id')
-                ->get([
-                    't.dining_table_id',
-                    't.table_label',
-                    't.seating_capacity',
-                ]);
-            if ($partySize !== null) {
-                $availableTables = $freeTables
-                    ->where('seating_capacity', '>=', $partySize)
-                    ->values();
-            }
-
-            $waitingBookings = DB::table('dine_in_bookings')
-                ->where('outlet_id', $outletId)
-                ->where('status', 'WAITING')
-                ->orderBy('created_at')
-                ->orderBy('booking_id')
-                ->get([
-                    'booking_id',
-                    'party_name',
-                    'party_size',
-                    'created_at',
-                ]);
-        }
-
-        return view('dine-in.bookings', [
-            'isOwner' => $user->role === 'BUSINESS_OWNER',
-            'outlets' => $outlets,
-            'selectedOutletId' => $outletId,
-            'partySize' => $partySize,
-            'tables' => $tables,
-            'freeTables' => $freeTables,
-            'availableTables' => $availableTables,
-            'waitingBookings' => $waitingBookings,
-            'customerLookup' => $customerLookup,
+        return redirect()->route('walk-in.checkout', [
+            'outlet_id' => $outletId,
+            'section' => $openSale ? 'sale' : 'tables',
+            'party_size' => $filters['party_size'] ?? null,
         ]);
     }
 
@@ -129,11 +62,13 @@ class DineInBookingController extends Controller
             ->where('normalized_phone', $normalizedPhone)
             ->first(['customer_profile_id']);
 
-        session()->put('dine_in_customer_lookup', [
+        $state = [
             'outlet_id' => $outletId,
             'normalized_phone' => $normalizedPhone,
             'customer_profile_id' => $profile?->customer_profile_id,
-        ]);
+        ];
+        session()->put('dine_in_customer_lookup', $state);
+        session()->put('walk_in_checkout_lookup', $state + ['booking_id' => null]);
 
         return redirect()
             ->route('dine-in.bookings', array_filter([
@@ -303,11 +238,13 @@ class DineInBookingController extends Controller
                             throw $exception;
                         }
 
-                        session()->put('dine_in_customer_lookup', [
+                        $state = [
                             'outlet_id' => $outletId,
                             'normalized_phone' => $normalizedNewPhone,
                             'customer_profile_id' => $matchingProfile->customer_profile_id,
-                        ]);
+                        ];
+                        session()->put('dine_in_customer_lookup', $state);
+                        session()->put('walk_in_checkout_lookup', $state + ['booking_id' => null]);
 
                         throw ValidationException::withMessages([
                             'new_customer_phone' => 'A profile was just created for this number. Review its matching name before booking.',
@@ -361,56 +298,12 @@ class DineInBookingController extends Controller
         }
 
         if ($selectedProfileId !== null || $normalizedNewPhone !== null) {
-            session()->forget('dine_in_customer_lookup');
+            session()->forget(['dine_in_customer_lookup', 'walk_in_checkout_lookup']);
         }
 
         return redirect()
             ->route('dine-in.bookings', ['outlet_id' => $outletId])
             ->with('status', $data['mode'] === 'seat' ? 'Walk-in customer seated.' : 'Customer added to the waiting list.');
-    }
-
-    private function customerLookup(User $user, ?int $outletId): ?array
-    {
-        if ($user->role !== 'OUTLET_STAFF' || $outletId === null) {
-            return null;
-        }
-
-        $state = session('dine_in_customer_lookup');
-
-        if (
-            ! is_array($state)
-            || (int) ($state['outlet_id'] ?? 0) !== $outletId
-            || ! is_string($state['normalized_phone'] ?? null)
-        ) {
-            return null;
-        }
-
-        if (isset($state['customer_profile_id'])) {
-            $profile = DB::table('customer_profiles')
-                ->where('customer_profile_id', $state['customer_profile_id'])
-                ->where('normalized_phone', $state['normalized_phone'])
-                ->first(['customer_profile_id', 'name', 'phone']);
-
-            if ($profile === null) {
-                session()->forget('dine_in_customer_lookup');
-
-                return null;
-            }
-
-            return [
-                'matched' => true,
-                'phone' => $profile->phone,
-                'profile_id' => (int) $profile->customer_profile_id,
-                'name' => $profile->name,
-            ];
-        }
-
-        return [
-            'matched' => false,
-            'phone' => $state['normalized_phone'],
-            'profile_id' => null,
-            'name' => null,
-        ];
     }
 
     public function seatWaiting(Request $request, int $booking_id): RedirectResponse
@@ -475,7 +368,7 @@ class DineInBookingController extends Controller
         }, 3);
 
         return redirect()
-            ->route('dine-in.bookings', ['outlet_id' => $requestedOutletId ?? $user->outlet_id])
+            ->to($this->workspaceDestination($request, $requestedOutletId ?? $user->outlet_id, 'tables'))
             ->with('status', 'Waiting customer seated.');
     }
 
@@ -514,7 +407,7 @@ class DineInBookingController extends Controller
         }, 3);
 
         return redirect()
-            ->route('dine-in.bookings', ['outlet_id' => $requestedOutletId ?? $user->outlet_id])
+            ->to($this->workspaceDestination($request, $requestedOutletId ?? $user->outlet_id, 'waiting'))
             ->with('status', 'Waiting customer cancelled.');
     }
 
@@ -577,8 +470,15 @@ class DineInBookingController extends Controller
         }, 3);
 
         return redirect()
-            ->route('dine-in.bookings', ['outlet_id' => $requestedOutletId ?? $user->outlet_id])
+            ->to($this->workspaceDestination($request, $requestedOutletId ?? $user->outlet_id, 'tables'))
             ->with('status', 'Visit completed and table released.');
+    }
+
+    private function workspaceDestination(Request $request, ?int $outletId, string $section): string
+    {
+        return $request->boolean('workspace')
+            ? route('walk-in.checkout', ['outlet_id' => $outletId, 'section' => $section])
+            : route('dine-in.bookings', ['outlet_id' => $outletId]);
     }
 
     private function authorizeBookingAccess(Request $request): User
@@ -638,20 +538,6 @@ class DineInBookingController extends Controller
         }
 
         return $outletId;
-    }
-
-    private function authorizedOutlets(User $user): Collection
-    {
-        $query = DB::table('outlets')
-            ->where('is_active', true)
-            ->orderBy('outlet_name')
-            ->orderBy('outlet_id');
-
-        if ($user->role === 'OUTLET_STAFF') {
-            $query->where('outlet_id', $user->outlet_id);
-        }
-
-        return $query->get(['outlet_id', 'outlet_name']);
     }
 
     private function ensureBookingOutlet(object $booking, int $outletId): void

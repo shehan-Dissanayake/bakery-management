@@ -37,7 +37,12 @@
                         <dd>Table selection will be rechecked before recording · {{ $review['party_size'] }} guests</dd>
                     </div>
                 @endif
-                @if ($review['lookup'])
+                @if ($customer)
+                    <div>
+                        <dt>Customer</dt>
+                        <dd>{{ $customer->name }} · {{ $customer->phone }}</dd>
+                    </div>
+                @elseif ($review['lookup'])
                     <div>
                         <dt>Customer</dt>
                         <dd>

@@ -729,6 +729,86 @@ summary {
     white-space: nowrap;
 }
 
+.outlet-directory {
+    margin: 1rem 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.outlet-directory li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 0.75rem 1rem;
+    padding-block: 0.85rem;
+    border-top: 1px solid var(--portal-line);
+}
+
+.outlet-directory p,
+.outlet-overview p {
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+}
+
+.outlet-directory p {
+    margin: 0.2rem 0 0;
+    color: var(--portal-muted);
+}
+
+.outlet-overview .portal-panel__heading {
+    flex-wrap: wrap;
+}
+
+.outlet-overview .portal-panel__heading > div {
+    min-width: 0;
+}
+
+.outlet-deletion {
+    border-top: 1px solid var(--portal-line);
+    padding-top: 0.85rem;
+}
+
+@media (max-width: 540px) {
+    .outlet-directory li {
+        grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .outlet-directory li > div {
+        grid-column: 1 / -1;
+    }
+
+    .outlet-directory li > span {
+        justify-self: start;
+    }
+}
+
+.portal-inventory-table tbody th {
+    background: transparent;
+    color: inherit;
+    font-size: inherit;
+    letter-spacing: normal;
+    overflow-wrap: anywhere;
+    text-transform: none;
+    width: 52%;
+}
+
+.portal-inventory-table tbody th small {
+    display: block;
+    color: var(--portal-muted);
+    font-weight: normal;
+}
+
+.portal-inventory-table tbody th a {
+    display: inline-block;
+    padding-block: 0.35rem;
+    font-size: 0.875rem;
+}
+
+.portal-inventory-table :is(th, td):not(:first-child) {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
 .portal-status {
     display: inline-flex;
     min-height: 1.8rem;
@@ -1137,18 +1217,58 @@ summary {
 
 .walk-in-product-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
     gap: 0.85rem;
+}
+
+.walk-in-outlet-name {
+    margin: 0;
+    font-weight: 700;
+}
+
+.walk-in-sections {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.walk-in-waiting-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-block: 0.75rem;
+    border-bottom: 1px solid var(--portal-line);
+}
+
+.walk-in-catalog {
+    max-height: min(24rem, 55dvh);
+    overflow-y: auto;
+    padding: 0.25rem;
+}
+
+@media (max-width: 620px) {
+    .walk-in-sections {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
 }
 
 .walk-in-product-card {
     display: grid;
     align-content: start;
-    gap: 0.75rem;
-    padding: 1rem;
+    gap: 0.4rem;
+    padding: 0.75rem;
     border: 1px solid var(--portal-line);
     border-radius: 0.75rem;
     background: #fffefa;
+}
+
+.walk-in-product-card[hidden],
+[data-walk-in-sale] > button[hidden],
+[data-dine-in-controls][hidden] {
+    display: none;
 }
 
 .walk-in-product-card h3,
@@ -1316,6 +1436,21 @@ summary {
     .portal-table th,
     .portal-table td {
         padding: 0.75rem;
+    }
+
+    .portal-inventory-table :is(th, td) {
+        padding: 0.6rem 0.35rem;
+    }
+
+    .portal-inventory-heading {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 0.75rem;
+    }
+
+    .portal-inventory-table thead th {
+        font-size: 0.665rem;
+        letter-spacing: normal;
     }
 }
 

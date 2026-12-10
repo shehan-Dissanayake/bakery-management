@@ -2,12 +2,48 @@
 
 namespace App\Queries;
 
+use Illuminate\Database\Query\Builder;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 class OutletInventory
 {
-    public static function byOutlet(?int $outletId = null): Collection
+    public static function summary(?int $outletId, string $search): LengthAwarePaginator
+    {
+        $batches = self::batchQuery($outletId);
+
+        if ($search !== '') {
+            $pattern = '%'.strtr(mb_strtolower($search), ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+            $batches->whereRaw("(LOWER(p.name) LIKE ? ESCAPE '!' OR LOWER(pv.sku) LIKE ? ESCAPE '!')", [$pattern, $pattern]);
+        }
+
+        $columns = ['outlet_id', 'outlet_name', 'variant_id', 'product_name', 'weight_grams', 'sku'];
+
+        return DB::query()->fromSub($batches, 'inventory')
+            ->select($columns)
+            ->selectRaw('SUM(on_hand_quantity) AS on_hand_quantity')
+            ->selectRaw('SUM(active_reserved_quantity) AS active_reserved_quantity')
+            ->selectRaw('SUM(available_quantity) AS available_quantity')
+            ->groupBy($columns)
+            ->orderBy('outlet_name')
+            ->orderBy('outlet_id')
+            ->orderBy('product_name')
+            ->orderBy('weight_grams')
+            ->orderBy('variant_id')
+            ->paginate(20);
+    }
+
+    public static function batches(int $outletId, int $variantId): Collection
+    {
+        return self::batchQuery($outletId)
+            ->where('pv.variant_id', $variantId)
+            ->orderBy('b.expiry_date')
+            ->orderBy('b.batch_id')
+            ->get();
+    }
+
+    private static function batchQuery(?int $outletId): Builder
     {
         $activeReservations = DB::table('stock_reservations')
             ->select('batch_id')
@@ -32,28 +68,30 @@ class OutletInventory
                 'pv.variant_id',
                 'p.name as product_name',
                 'pv.weight_grams',
+                'pv.sku',
                 'b.batch_id',
                 'b.expiry_date',
                 'b.quantity_remaining as on_hand_quantity',
                 DB::raw('COALESCE(ar.active_reserved_quantity, 0) AS active_reserved_quantity'),
             ])
             ->selectRaw(
-                'CASE WHEN b.expiry_date >= ? THEN CASE WHEN b.quantity_remaining - COALESCE(ar.active_reserved_quantity, 0) > 0 THEN b.quantity_remaining - COALESCE(ar.active_reserved_quantity, 0) ELSE 0 END ELSE 0 END AS available_quantity',
+                'CASE WHEN b.expiry_date >= ? AND b.quantity_remaining > COALESCE(ar.active_reserved_quantity, 0) THEN b.quantity_remaining - COALESCE(ar.active_reserved_quantity, 0) ELSE 0 END AS available_quantity',
                 [today()->toDateString()],
-            )
+            );
+
+        return $batchQuery->when($outletId !== null, fn (Builder $query) => $query->where('o.outlet_id', $outletId));
+    }
+
+    public static function byOutlet(?int $outletId = null): Collection
+    {
+        return self::batchQuery($outletId)
             ->orderBy('o.outlet_name')
             ->orderBy('o.outlet_id')
             ->orderBy('p.name')
             ->orderBy('pv.weight_grams')
             ->orderBy('pv.variant_id')
             ->orderBy('b.expiry_date')
-            ->orderBy('b.batch_id');
-
-        if ($outletId !== null) {
-            $batchQuery->where('o.outlet_id', $outletId);
-        }
-
-        return $batchQuery
+            ->orderBy('b.batch_id')
             ->get()
             ->groupBy('outlet_id')
             ->map(function ($outletBatches) {

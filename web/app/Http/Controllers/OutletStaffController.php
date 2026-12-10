@@ -3,7 +3,6 @@
 namespace App\Http\Controllers;
 
 use App\Models\User;
-use App\Queries\OutletInventory;
 use App\Support\AccountAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -17,17 +16,6 @@ class OutletStaffController extends Controller
         $outlet = $this->outletFor($staff);
 
         return view('staff.dashboard', ['outlet' => $outlet]);
-    }
-
-    public function inventory(Request $request): View
-    {
-        $staff = $this->activeStaff($request);
-        $outlet = $this->outletFor($staff);
-
-        return view('staff.inventory', [
-            'outlet' => $outlet,
-            'inventoryByOutlet' => OutletInventory::byOutlet((int) $staff->outlet_id),
-        ]);
     }
 
     private function activeStaff(Request $request): User

@@ -761,6 +761,11 @@ class OwnerSessionController extends Controller
                 ]);
             }
 
+            if (DB::table('outlets')->where('outlet_id', $order->fulfilling_outlet_id)
+                ->where('is_active', true)->lockForUpdate()->first() === null) {
+                throw ValidationException::withMessages(['fulfillment' => 'The fulfilling outlet is inactive.']);
+            }
+
             $lines = DB::table('customer_order_lines')
                 ->where('order_id', $order->order_id)
                 ->orderBy('order_line_id')
