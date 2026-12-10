@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use PDOException;
+use PHPUnit\Framework\Attributes\TestWith;
 use RuntimeException;
 use Symfony\Component\Process\Process;
 use Tests\TestCase;
@@ -71,6 +72,72 @@ class InventoryConcurrencyTest extends TestCase
         $this->assertSame(5, $onHand);
         $this->assertSame(4, $reserved);
         $this->assertSame(1, $onHand - $reserved);
+    }
+
+    #[TestWith([-2])]
+    #[TestWith([-1])]
+    public function test_stock_adjustment_competing_with_reservation_keeps_stock_and_history_consistent(int $change): void
+    {
+        if (! Schema::hasTable('stock_adjustments')) {
+            $migration = require base_path('database/migrations/2026_12_09_000001_create_stock_adjustments.php');
+            $migration->up();
+        }
+
+        $fixture = $this->catalogFixture();
+        $order = $this->orderFixture($fixture, 4, 'SUBMITTED');
+        $batchId = $this->stockBatch($fixture, null, 5);
+        $requestKey = (string) Str::uuid();
+        $requests = [
+            'reserve' => [
+                'action' => 'confirm',
+                'owner_id' => $fixture['owner_id'],
+                'reference' => $order['reference'],
+                'input' => ['outlet_id' => $fixture['outlet_id']],
+            ],
+            'adjust' => [
+                'action' => 'adjust',
+                'owner_id' => $fixture['owner_id'],
+                'input' => [
+                    'batch_id' => $batchId,
+                    'quantity_change' => $change,
+                    'reason' => 'Concurrency test inventory count',
+                    'request_key' => $requestKey,
+                ],
+            ],
+        ];
+
+        $results = $this->runCompetingRequests('stock_batches', 'batch_id', $batchId, $requests);
+        $reservedOrder = $results['reserve']['status'] === 'success';
+        $adjustedStock = $results['adjust']['status'] === 'success';
+
+        if ($change === -2) {
+            $this->assertOneSuccessAndOneValidationFailure($results, $reservedOrder ? 'quantity_change' : 'stock');
+        } else {
+            $this->assertTrue($reservedOrder);
+            $this->assertTrue($adjustedStock);
+        }
+
+        $onHand = (int) DB::table('stock_batches')->where('batch_id', $batchId)->value('quantity_remaining');
+        $reserved = (int) DB::table('stock_reservations')->where('batch_id', $batchId)
+            ->where('status', 'ACTIVE')->sum('quantity_reserved');
+        $history = DB::table('stock_adjustments')->where('batch_id', $batchId)->get();
+        $orderStatus = DB::table('customer_orders')->where('order_id', $order['order_id'])->value('status');
+
+        $this->assertSame($reservedOrder ? 'CONFIRMED' : 'SUBMITTED', $orderStatus);
+        $this->assertSame($reservedOrder ? 4 : 0, $reserved);
+        $this->assertSame($adjustedStock ? 5 + $change : 5, $onHand);
+        $this->assertGreaterThanOrEqual($reserved, $onHand);
+        $this->assertCount($adjustedStock ? 1 : 0, $history);
+
+        if ($adjustedStock) {
+            $audit = $history->sole();
+            $this->assertSame($requestKey, $audit->request_key);
+            $this->assertSame($fixture['owner_id'], (int) $audit->performed_by);
+            $this->assertSame($fixture['outlet_id'], (int) $audit->outlet_id);
+            $this->assertSame($change, (int) $audit->quantity_change);
+            $this->assertSame(5, (int) $audit->quantity_before);
+            $this->assertSame($onHand, (int) $audit->quantity_after);
+        }
     }
 
     public function test_two_receipt_requests_create_one_full_quantity_batch_and_movement(): void
@@ -252,7 +319,9 @@ class InventoryConcurrencyTest extends TestCase
     {
         $fixture = $this->catalogFixture();
         $batchId = $this->stockBatch($fixture, null, 2);
-        $phone = '+94771234567';
+        do {
+            $phone = '+9477'.random_int(1000000, 9999999);
+        } while (DB::table('customer_profiles')->where('normalized_phone', $phone)->exists());
         $workers = [
             'first' => [
                 'action' => 'create-customer-profile',

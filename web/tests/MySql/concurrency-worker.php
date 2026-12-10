@@ -3,6 +3,7 @@
 use App\Http\Controllers\DineInBookingController;
 use App\Http\Controllers\OwnerPosSaleImportController;
 use App\Http\Controllers\OwnerSessionController;
+use App\Http\Controllers\StockAdjustmentController;
 use App\Models\User;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Database\Events\QueryExecuted;
@@ -176,6 +177,9 @@ try {
         case 'confirm':
             $sessionController->confirmOrder($request, (string) getenv('MYSQL_INVENTORY_WORKER_REFERENCE'));
             break;
+        case 'adjust':
+            $application->make(StockAdjustmentController::class)->store($request, (int) $input['batch_id']);
+            break;
         case 'receive':
             $sessionController->receiveReplenishmentStock(
                 $request,
@@ -186,7 +190,7 @@ try {
             $sessionController->fulfillOrder($request, (string) getenv('MYSQL_INVENTORY_WORKER_REFERENCE'));
             break;
         case 'pos':
-            $application->make(OwnerPosSaleImportController::class)->store($request);
+            $application->call([$application->make(OwnerPosSaleImportController::class), 'store'], ['request' => $request]);
             break;
         case 'seat-waiting':
             $application->make(DineInBookingController::class)->seatWaiting(

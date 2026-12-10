@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\CustomerProfile;
 use App\Models\User;
+use App\Support\AccountAccess;
 use App\Support\OrderNumber;
 use App\Support\SriLankanMobilePhone;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -157,7 +158,7 @@ class CustomerAccountController extends Controller
 
         $user = Auth::user();
 
-        if (! $user instanceof User || ! $user->customerProfile()->exists()) {
+        if (! AccountAccess::allows($user, 'CUSTOMER')) {
             Auth::logout();
 
             return back()
@@ -278,7 +279,7 @@ class CustomerAccountController extends Controller
 
     public function logout(Request $request): RedirectResponse
     {
-        $this->customerProfile($request);
+        abort_unless($request->user()?->role === 'CUSTOMER', 403);
         Auth::logout();
         $request->session()->invalidate();
         $request->session()->regenerateToken();
