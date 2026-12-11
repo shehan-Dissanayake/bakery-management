@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Queries\CurrentCatalogVariants;
 use App\Services\CheckoutPackaging;
+use App\Services\CheckoutFulfilment;
 use App\Support\AccountAccess;
 use App\Support\OnlineOrderType;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -70,12 +71,13 @@ class CustomerCartController extends Controller
         return view('storefront.cart', $this->cartViewData());
     }
 
-    public function showCheckout(Request $request, CheckoutPackaging $packaging): View|RedirectResponse
+    public function showCheckout(Request $request, CheckoutPackaging $packaging, CheckoutFulfilment $fulfilment): View|RedirectResponse
     {
         $profile = $this->authenticatedCustomerProfile($request);
 
         $cart = $this->cartViewData();
         $choices = $profile && $cart['allAvailable'] ? $packaging->options(array_column($cart['lines'], 'variant_id')) : [];
+        $methods = $choices ? $fulfilment->methods(array_keys($choices)) : collect();
         $selected = [];
         foreach ($choices as $variant => $options) {
             $previous = old('packaging.'.$variant);
@@ -95,6 +97,11 @@ class CustomerCartController extends Controller
             'selectedPackaging' => $selected,
             'packagingTotalMinor' => $packagingTotal,
             'productSubtotalMinor' => $this->cartTotalCents($cart['lines']),
+            'fulfilmentOutlets' => $choices ? $fulfilment->outlets() : collect(),
+            'deliveryMethods' => $methods,
+            'requestedDateMinimum' => $fulfilment->today(),
+            'displayDeliveryCharge' => old('fulfilment_method') === 'DELIVERY'
+                ? ($methods->firstWhere('id', old('delivery_method_id'))?->price_minor ?? 0) : 0,
         ]);
     }
 
@@ -106,10 +113,21 @@ class CustomerCartController extends Controller
             return redirect()->route('catalog.index');
         }
 
+        $profile = $this->authenticatedCustomerProfile(request());
+        $order = $profile ? DB::table('customer_orders as o')
+            ->leftJoin('outlets as outlet', 'outlet.outlet_id', '=', 'o.fulfilling_outlet_id')
+            ->where('o.customer_profile_id', $profile->customer_profile_id)->where('o.order_reference', $reference)
+            ->first(['o.*', 'outlet.outlet_name as fulfilling_outlet_name']) : null;
+
         return view('storefront.confirmation', [
             'orderReference' => $reference,
             'orderStatus' => session('order_status', 'SUBMITTED'),
             'cartCount' => array_sum(session(self::CART_KEY, [])),
+            'order' => $order,
+            'orderLines' => $order ? DB::table('customer_order_lines as l')
+                ->join('product_variants as v', 'v.variant_id', '=', 'l.variant_id')->join('products as p', 'p.product_id', '=', 'v.product_id')
+                ->where('l.order_id', $order->order_id)->orderBy('l.order_line_id')
+                ->get(['l.*', 'p.name as product_name']) : collect(),
         ]);
     }
 
@@ -183,7 +201,7 @@ class CustomerCartController extends Controller
             ->with('status', 'Item removed from your cart.');
     }
 
-    public function checkout(Request $request, CheckoutPackaging $packaging): RedirectResponse
+    public function checkout(Request $request, CheckoutPackaging $packaging, CheckoutFulfilment $fulfilment): RedirectResponse
     {
         $profile = $this->authenticatedCustomerProfile($request);
 
@@ -193,6 +211,9 @@ class CustomerCartController extends Controller
             return redirect()->route('customer.login');
         }
 
+        $choice = $request->input('delivery_choice');
+        [$method, $quote] = is_string($choice) ? array_pad(explode('.', $choice, 2), 2, null) : [null, null];
+        $request->merge(['delivery_method_id' => $method, 'delivery_quote' => $quote]);
         $data = $request->validate([
             'submission_key' => ['required', 'uuid'],
             'cart_id' => ['required', 'uuid'],
@@ -204,7 +225,20 @@ class CustomerCartController extends Controller
             'packaging.*' => ['required', 'string', 'regex:/\A(?:0|[1-9][0-9]{0,17})\.[a-f0-9]{64}\z/'],
             'intent' => ['nullable', 'in:review,place'],
             'packaging_preview' => ['required_if:intent,place', 'nullable', 'string', 'max:65535'],
+            'fulfilment_method' => ['required', 'in:PICKUP,DELIVERY'],
+            'outlet_id' => ['required', 'integer', 'min:1'],
+            'requested_fulfilment_date' => ['required', 'date_format:Y-m-d'],
+            'delivery_method_id' => ['exclude_unless:fulfilment_method,DELIVERY', 'required', 'integer', 'min:1'],
+            'delivery_quote' => ['exclude_unless:fulfilment_method,DELIVERY', 'required', 'regex:/\A[a-f0-9]{64}\z/'],
+            'delivery_preview' => ['nullable', 'string', 'max:90'],
+            'address' => ['exclude_unless:fulfilment_method,DELIVERY', 'required', 'array:line1,line2,city,postal_code,instructions'],
+            'address.line1' => ['exclude_unless:fulfilment_method,DELIVERY', 'required', 'string', 'max:200'],
+            'address.line2' => ['exclude_unless:fulfilment_method,DELIVERY', 'nullable', 'string', 'max:200'],
+            'address.city' => ['exclude_unless:fulfilment_method,DELIVERY', 'required', 'string', 'max:120'],
+            'address.postal_code' => ['exclude_unless:fulfilment_method,DELIVERY', 'nullable', 'string', 'max:16'],
+            'address.instructions' => ['exclude_unless:fulfilment_method,DELIVERY', 'nullable', 'string', 'max:500'],
         ]);
+        $checkoutInput = ['order_type', 'packaging', 'fulfilment_method', 'outlet_id', 'requested_fulfilment_date', 'delivery_method_id', 'address'];
         $submittedLines = $this->normalizeSubmittedLines($data['checkout_lines']);
         $packagingIds = array_map(fn ($token) => (int) strstr($token, '.', true), $data['packaging']);
         ksort($packagingIds, SORT_NUMERIC);
@@ -216,6 +250,9 @@ class CustomerCartController extends Controller
 
         if ($existingOrder !== null) {
             return $this->returnExistingOrder($existingOrder, $data, $submittedLines, $packagingIds, $profile);
+        }
+        if ($data['requested_fulfilment_date'] < $fulfilment->today()) {
+            throw ValidationException::withMessages(['requested_fulfilment_date' => 'Choose today or a future requested date.']);
         }
 
         $cart = $this->cartContents();
@@ -239,13 +276,13 @@ class CustomerCartController extends Controller
             $this->saveCart($submittedLines);
             $this->invalidateReview();
 
-            return redirect()->route('catalog.checkout')->withInput($request->only('order_type', 'packaging'))
+            return redirect()->route('catalog.checkout')->withInput($request->only($checkoutInput))
                 ->with('packaging_notice', 'Quantities updated. Review the recalculated order total.')
                 ->with('packaging_reviewed', true);
         }
 
         try {
-            $result = DB::transaction(function () use ($cart, $review, $data, $profile, $packaging, $packagingIds): array {
+            $result = DB::transaction(function () use ($cart, $review, $data, $profile, $packaging, $packagingIds, $fulfilment): array {
                 $variantIds = array_keys($cart);
                 sort($variantIds, SORT_NUMERIC);
 
@@ -287,8 +324,15 @@ class CustomerCartController extends Controller
                     $snapshots[$variant] = $packaging->snapshot($option, $quantity);
                 }
 
+                $fulfilmentSnapshot = $fulfilment->snapshot($data, $variantIds);
+                if ($fulfilmentSnapshot === null) {
+                    return ['status' => 'fulfilment_changed'];
+                }
+
                 if (($data['intent'] ?? null) === 'review' || (($data['intent'] ?? null) === 'place'
-                    && $data['packaging_preview'] !== implode('|', $data['packaging']))) {
+                    && ($data['packaging_preview'] !== implode('|', $data['packaging'])
+                        || ($data['fulfilment_method'] === 'DELIVERY'
+                            && ($data['delivery_preview'] ?? '') !== $data['delivery_method_id'].'.'.$data['delivery_quote'])))) {
                     return ['status' => 'packaging_reviewed'];
                 }
 
@@ -306,8 +350,8 @@ class CustomerCartController extends Controller
                     'order_type' => $data['order_type'],
                     'product_subtotal_minor' => $productSubtotal,
                     'packaging_total_minor' => $packagingTotal,
-                    'grand_total_minor' => $productSubtotal + $packagingTotal,
-                ], 'order_id');
+                    'grand_total_minor' => $productSubtotal + $packagingTotal + $fulfilmentSnapshot['delivery_charge_minor'],
+                ] + $fulfilmentSnapshot, 'order_id');
 
                 DB::table('customer_order_lines')->insert(array_map(
                     fn ($line) => [
@@ -335,11 +379,13 @@ class CustomerCartController extends Controller
             return $this->returnExistingOrder($existingOrder, $data, $submittedLines, $packagingIds, $profile);
         }
 
-        if (in_array($result['status'], ['packaging_changed', 'packaging_reviewed'], true)) {
-            return redirect()->route('catalog.checkout')->withInput($request->only('order_type', 'packaging'))
-                ->with('packaging_notice', $result['status'] === 'packaging_changed'
-                    ? 'A packaging price, capacity, or option changed. Review the updated selections and total.'
-                    : 'Review the total below before placing your order.')
+        if (in_array($result['status'], ['packaging_changed', 'packaging_reviewed', 'fulfilment_changed'], true)) {
+            return redirect()->route('catalog.checkout')->withInput($request->only($checkoutInput))
+                ->with('packaging_notice', match ($result['status']) {
+                    'packaging_changed' => 'A packaging price, capacity, or option changed. Review the updated selections and total.',
+                    'fulfilment_changed' => 'Your outlet, requested date, or delivery option is no longer valid at the reviewed price. Review the available choices and total.',
+                    default => 'Review the total below before placing your order.',
+                })
                 ->with('packaging_reviewed', true);
         }
 
@@ -550,6 +596,7 @@ class CustomerCartController extends Controller
                 'customer_profile_id',
                 'status',
                 'order_type',
+                'fulfilment_method', 'fulfilling_outlet_id', 'requested_fulfilment_date', 'delivery_address', 'delivery_method_id',
             ]);
     }
 
@@ -575,6 +622,12 @@ class CustomerCartController extends Controller
             || $existingLines !== $submittedLines
             || $order->order_type !== $data['order_type']
             || $existingPackaging !== $packagingIds
+            || $order->fulfilment_method !== $data['fulfilment_method']
+            || (int) $order->fulfilling_outlet_id !== (int) $data['outlet_id']
+            || $order->requested_fulfilment_date !== $data['requested_fulfilment_date']
+            || (int) $order->delivery_method_id !== (int) ($data['delivery_method_id'] ?? 0)
+            || ($data['fulfilment_method'] === 'DELIVERY'
+                && json_decode($order->delivery_address ?? '{}', true) != json_decode(CheckoutFulfilment::addressJson($data), true))
         ) {
             throw ValidationException::withMessages([
                 'submission_key' => 'This checkout key was already used with different details. Start a new checkout.',

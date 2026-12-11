@@ -114,6 +114,10 @@ Route::middleware(['auth', 'account.access:BUSINESS_OWNER'])->group(function () 
         ->name('owner.users');
 
     Route::get('/owner/packaging', [\App\Http\Controllers\OwnerPackagingController::class, 'index'])->name('owner.packaging');
+    Route::get('/owner/delivery', [\App\Http\Controllers\OwnerDeliveryController::class, 'index'])->name('owner.delivery');
+    Route::post('/owner/delivery', [\App\Http\Controllers\OwnerDeliveryController::class, 'save'])->name('owner.delivery.store');
+    Route::patch('/owner/delivery/{method}', [\App\Http\Controllers\OwnerDeliveryController::class, 'save'])
+        ->whereNumber('method')->name('owner.delivery.update');
     Route::post('/owner/packaging', [\App\Http\Controllers\OwnerPackagingController::class, 'save'])->name('owner.packaging.store');
     Route::patch('/owner/packaging/{packaging}', [\App\Http\Controllers\OwnerPackagingController::class, 'save'])
         ->whereNumber('packaging')->name('owner.packaging.update');

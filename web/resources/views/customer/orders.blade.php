@@ -35,6 +35,7 @@
                             {{ ucfirst(strtolower($order->status)) }}
                         </span>
                     </header>
+                    @include('shared.order-fulfilment', ['order' => $order])
 
                     @if ($order->items->isEmpty())
                         <p>Item details are unavailable for this order.</p>

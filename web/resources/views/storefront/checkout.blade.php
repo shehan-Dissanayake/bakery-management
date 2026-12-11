@@ -100,8 +100,9 @@
                                 </article>
                             @endforeach
                         </div>
+                        @include('storefront.checkout-fulfilment')
                         <noscript>
-                            <button class="store-button store-button--outline" type="submit" name="intent" value="review">Review packaging total</button>
+                            <button class="store-button store-button--outline" type="submit" name="intent" value="review">Review total</button>
                         </noscript>
                     </form>
                 @elseif (! $customerProfile)
@@ -149,9 +150,25 @@
                     <span>Packaging charges</span>
                     <strong data-packaging-total>Rs. {{ number_format($packagingTotalMinor / 100, 2) }}</strong>
                 </div>
+                @if ($customerProfile && $allAvailable)
+                    <p data-summary-fulfilment>
+                        @if (old('fulfilment_method'))
+                            {{ old('fulfilment_method') === 'DELIVERY' ? 'Delivery' : 'Outlet pickup' }}
+                            @if ($selectedOutlet = $fulfilmentOutlets->firstWhere('outlet_id', old('outlet_id'))) · {{ $selectedOutlet->outlet_name }} @endif
+                            @if (old('requested_fulfilment_date')) · {{ old('requested_fulfilment_date') }} @endif
+                            @if (old('fulfilment_method') === 'DELIVERY' && ($selectedDelivery = $deliveryMethods->firstWhere('id', old('delivery_method_id')))) · {{ $selectedDelivery->name }} @endif
+                        @else
+                            Choose pickup or delivery
+                        @endif
+                    </p>
+                    <div class="checkout-summary__total">
+                        <span>Delivery charge</span>
+                        <strong data-summary-delivery>Rs. {{ number_format($displayDeliveryCharge / 100, 2) }}</strong>
+                    </div>
+                @endif
                 <div class="checkout-summary__total checkout-summary__grand">
-                    <span>Grand total before delivery</span>
-                    <strong data-order-grand-total aria-live="polite">Rs. {{ number_format(($productSubtotalMinor + $packagingTotalMinor) / 100, 2) }}</strong>
+                    <span>Grand total</span>
+                    <strong data-order-grand-total aria-live="polite">Rs. {{ number_format(($productSubtotalMinor + $packagingTotalMinor + $displayDeliveryCharge) / 100, 2) }}</strong>
                 </div>
                 @if ($customerProfile && $allAvailable)
                     <button class="store-button store-button--dark store-button--wide" form="checkout-order" type="submit" name="intent" value="place"

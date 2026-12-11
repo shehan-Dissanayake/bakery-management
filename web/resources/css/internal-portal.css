@@ -776,6 +776,10 @@ summary {
     padding: 0.8rem;
 }
 
+.order-fulfilment-info { display: grid; gap: 0.6rem; }
+.order-fulfilment-info dd { margin: 0; overflow-wrap: anywhere; }
+.order-fulfilment-info dt { font-weight: 700; }
+
 .packaging-variant {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(6rem, 9rem);

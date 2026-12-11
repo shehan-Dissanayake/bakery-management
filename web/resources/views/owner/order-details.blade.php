@@ -21,6 +21,11 @@
                 <x-internal.order-status :status="$order->status" />
             </div>
 
+            <section aria-label="Fulfilment information">
+                <h3>Fulfilment information</h3>
+                @include('shared.order-fulfilment', ['order' => $order])
+            </section>
+
             @if ($canManage)
                 <div class="portal-form__actions portal-order-actions">
                     @if ($can_confirm_order)

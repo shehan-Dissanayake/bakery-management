@@ -556,6 +556,30 @@
 .checkout-product__heading h4, .checkout-product__charge { margin: 0; }
 .checkout-product__charge { color: var(--home-cherry); font-weight: 700; }
 .checkout-summary__packaging { display: block; margin-top: 0.25rem; overflow-wrap: anywhere; }
+.order-fulfilment-info { display: grid; gap: 0.6rem; text-align: left; }
+.order-fulfilment-info dd { margin: 0; overflow-wrap: anywhere; }
+.order-fulfilment-info dt { font-weight: 700; }
+.confirmation-order { width: 100%; text-align: left; }
+.checkout-fulfilment-fields {
+    display: grid;
+    min-width: 0;
+    gap: 0.55rem;
+}
+.checkout-fulfilment-fields[hidden] { display: none; }
+.checkout-fulfilment-fields :is(select, input:not([type="radio"]), textarea) {
+    min-width: 0;
+    width: 100%;
+    min-height: 44px;
+    padding: 0.6rem;
+    border: 1px solid var(--home-line);
+    font: inherit;
+    color: inherit;
+    background: var(--home-paper);
+}
+.checkout-fulfilment-fields :is(select, input, textarea):focus-visible {
+    outline: 2px solid var(--home-cherry);
+    outline-offset: 2px;
+}
 .checkout-quantity { display: flex; align-items: center; gap: 0.35rem; }
 .checkout-quantity input { inline-size: 4.5rem; min-height: 44px; padding: 0.4rem; }
 .checkout-quantity button { min-inline-size: 44px; min-block-size: 44px; border: 1px solid var(--home-line); background: var(--home-paper); color: inherit; }
