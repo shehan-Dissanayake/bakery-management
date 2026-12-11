@@ -26,6 +26,7 @@
                     <header class="customer-order-card__heading">
                         <div>
                             <h2>{{ $order->number }}</h2>
+                            <p>{{ ucfirst(strtolower($order->order_type ?? 'STANDARD')) }} order</p>
                             <time datetime="{{ \Illuminate\Support\Carbon::parse($order->submitted_at)->toIso8601String() }}">
                                 {{ \Illuminate\Support\Carbon::parse($order->submitted_at)->format('M j, Y · g:i a') }}
                             </time>
@@ -47,11 +48,17 @@
                                             <span> · {{ rtrim(rtrim(number_format((float) $item->weight_grams, 3, '.', ''), '0'), '.') }} g</span>
                                         @endif
                                         <small>{{ $item->quantity_ordered }} × Rs. {{ number_format((float) $item->selling_unit_price, 2) }}</small>
+                                        @if (isset($item->packaging_name))
+                                            <small>{{ $item->packaging_name }} · {{ $item->packaging_boxes }} {{ Str::plural('box', $item->packaging_boxes) }} · Rs. {{ number_format($item->packaging_charge_minor / 100, 2) }}</small>
+                                        @endif
                                     </div>
                                     <span>Rs. {{ number_format((float) $item->line_total, 2) }}</span>
                                 </li>
                             @endforeach
                         </ul>
+                        @if (isset($order->packaging_total_minor))
+                            <p>Products Rs. {{ number_format($order->product_subtotal_minor / 100, 2) }} · Packaging Rs. {{ number_format($order->packaging_total_minor / 100, 2) }}</p>
+                        @endif
                         <p class="customer-order-card__total">
                             <span>Order total</span>
                             <strong>Rs. {{ number_format($order->total, 2) }}</strong>

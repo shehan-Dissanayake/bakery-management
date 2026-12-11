@@ -10,6 +10,10 @@
                 <div>
                     <h2>{{ $order->customer_name }}</h2>
                     <p>{{ $order->customer_phone }} · {{ substr($order->submitted_at, 0, 19) }}</p>
+                    <p>{{ ucfirst(strtolower($order->order_type ?? 'STANDARD')) }} order</p>
+                    @if (! \App\Support\OnlineOrderType::usesOutletStock($order) && in_array($order->status, ['SUBMITTED', 'SOURCING'], true))
+                        <p>Supplier allocation is required before this order can be fulfilled.</p>
+                    @endif
                     @if ($order->fulfilling_outlet_id !== null)
                         <p>Outlet: {{ $order->fulfilling_outlet_name ?? '#'.$order->fulfilling_outlet_id }}</p>
                     @endif
@@ -86,6 +90,9 @@
                                     <div><dt>Reserved quantity</dt><dd>{{ $line->reserved_quantity }}</dd></div>
                                     <div><dt>Unit price</dt><dd>Rs. {{ $line->formatted_unit_price }}</dd></div>
                                     <div><dt>Line total</dt><dd>Rs. {{ $line->formatted_line_total }}</dd></div>
+                                    @if (isset($line->packaging_name))
+                                        <div><dt>Packaging</dt><dd>{{ $line->packaging_name }} · {{ $line->packaging_boxes }} {{ Str::plural('box', $line->packaging_boxes) }} · Rs. {{ number_format($line->packaging_charge_minor / 100, 2) }}</dd></div>
+                                    @endif
                                 </dl>
                             </div>
 
@@ -203,8 +210,11 @@
 
             <div class="walk-in-total">
                 <span>Order total</span>
-                <strong>Rs. {{ $formatted_order_total }}</strong>
+                <strong>Rs. {{ isset($order->grand_total_minor) ? number_format($order->grand_total_minor / 100, 2) : $formatted_order_total }}</strong>
             </div>
+            @if (isset($order->packaging_total_minor))
+                <p>Products Rs. {{ number_format($order->product_subtotal_minor / 100, 2) }} · Packaging Rs. {{ number_format($order->packaging_total_minor / 100, 2) }}</p>
+            @endif
             <a class="portal-link" href="{{ route($canManage ? 'owner.orders' : 'staff.orders') }}">Back to customer orders</a>
         </section>
     </div>

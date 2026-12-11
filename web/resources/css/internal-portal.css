@@ -769,6 +769,28 @@ summary {
     }
 }
 
+.packaging-compatibility {
+    min-width: 0;
+    border: 1px solid var(--portal-line);
+    border-radius: 0.75rem;
+    padding: 0.8rem;
+}
+
+.packaging-variant {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(6rem, 9rem);
+    align-items: center;
+    gap: 0.6rem;
+    padding-block: 0.5rem;
+    border-top: 1px solid var(--portal-line);
+    overflow-wrap: anywhere;
+}
+
+.packaging-variant[hidden],
+.packaging-search[hidden] {
+    display: none;
+}
+
 .outlet-directory {
     margin: 1rem 0 0;
     padding: 0;

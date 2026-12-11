@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Support\OnlineOrderType;
 use App\Support\AccountAccess;
 use App\Support\OrderNumber;
 use Illuminate\Http\RedirectResponse;
@@ -353,13 +354,7 @@ class OwnerSessionController extends Controller
             ->where('co.order_reference', $order_reference)
             ->when(! $canManage, fn ($query) => $query->where('co.fulfilling_outlet_id', $user->outlet_id))
             ->first([
-                'co.order_id',
-                'co.order_reference',
-                'co.status',
-                'co.submitted_at',
-                'co.customer_name',
-                'co.customer_phone',
-                'co.fulfilling_outlet_id',
+                'co.*',
                 'fulfilling_outlet.outlet_name as fulfilling_outlet_name',
             ]);
 
@@ -375,10 +370,7 @@ class OwnerSessionController extends Controller
             ->get([
                 'p.name as product_name',
                 'v.weight_grams',
-                'l.variant_id',
-                'l.order_line_id',
-                'l.quantity_ordered',
-                'l.selling_unit_price',
+                'l.*',
             ])
             ->map(function ($line) use (&$totalMinorUnits) {
                 $unitPriceMinorUnits = $this->toMinorUnits((string) $line->selling_unit_price);
@@ -535,9 +527,9 @@ class OwnerSessionController extends Controller
             'lines' => $lines,
             'activeOutlets' => $activeOutlets,
             'formatted_order_total' => $this->formatMinorUnits($totalMinorUnits),
-            'can_record_purchases' => in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
-            'can_confirm_order' => in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
-            'can_fulfill_order' => $order->status === 'CONFIRMED',
+            'can_record_purchases' => OnlineOrderType::usesOutletStock($order) && in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
+            'can_confirm_order' => OnlineOrderType::usesOutletStock($order) && in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
+            'can_fulfill_order' => OnlineOrderType::usesOutletStock($order) && $order->status === 'CONFIRMED',
             'can_cancel_order' => in_array($order->status, ['SUBMITTED', 'SOURCING', 'CONFIRMED'], true),
         ]);
     }
@@ -556,13 +548,10 @@ class OwnerSessionController extends Controller
             $order = DB::table('customer_orders')
                 ->where('order_reference', $order_reference)
                 ->lockForUpdate()
-                ->first([
-                    'order_id',
-                    'status',
-                    'fulfilling_outlet_id',
-                ]);
+                ->first();
 
             abort_if($order === null, 404);
+            OnlineOrderType::requireOutletStock($order);
 
             if (! in_array($order->status, ['SUBMITTED', 'SOURCING'], true)) {
                 throw ValidationException::withMessages([
@@ -741,13 +730,10 @@ class OwnerSessionController extends Controller
             $order = DB::table('customer_orders')
                 ->where('order_reference', $order_reference)
                 ->lockForUpdate()
-                ->first([
-                    'order_id',
-                    'status',
-                    'fulfilling_outlet_id',
-                ]);
+                ->first();
 
             abort_if($order === null, 404);
+            OnlineOrderType::requireOutletStock($order, 'fulfillment');
 
             if ($order->status !== 'CONFIRMED') {
                 throw ValidationException::withMessages([
@@ -1176,9 +1162,10 @@ class OwnerSessionController extends Controller
             $order = DB::table('customer_orders')
                 ->where('order_reference', $order_reference)
                 ->lockForUpdate()
-                ->first(['order_id', 'status']);
+                ->first();
 
             abort_if($order === null, 404);
+            OnlineOrderType::requireOutletStock($order);
 
             $line = DB::table('customer_order_lines')
                 ->where('order_id', $order->order_id)

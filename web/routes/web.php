@@ -113,6 +113,11 @@ Route::middleware(['auth', 'account.access:BUSINESS_OWNER'])->group(function () 
     Route::get('/owner/users', [OwnerUserManagementController::class, 'index'])
         ->name('owner.users');
 
+    Route::get('/owner/packaging', [\App\Http\Controllers\OwnerPackagingController::class, 'index'])->name('owner.packaging');
+    Route::post('/owner/packaging', [\App\Http\Controllers\OwnerPackagingController::class, 'save'])->name('owner.packaging.store');
+    Route::patch('/owner/packaging/{packaging}', [\App\Http\Controllers\OwnerPackagingController::class, 'save'])
+        ->whereNumber('packaging')->name('owner.packaging.update');
+
     Route::get('/owner/customers', [OwnerCustomerController::class, 'index'])->name('owner.customers');
     Route::get('/owner/customers/{customer}', [OwnerCustomerController::class, 'show'])
         ->whereNumber('customer')->name('owner.customers.show');
