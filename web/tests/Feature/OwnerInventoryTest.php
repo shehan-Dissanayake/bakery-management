@@ -353,6 +353,8 @@ class OwnerInventoryTest extends TestCase
         (require database_path('migrations/2026_12_07_000000_create_dining_tables_and_bookings.php'))->up();
         (require database_path('migrations/2026_12_09_000001_create_stock_adjustments.php'))->up();
 
+        (require database_path('migrations/2026_12_11_000001_create_supplier_allocations.php'))->up();
+
         return $fixture;
     }
 

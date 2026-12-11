@@ -151,7 +151,10 @@ class OwnerOutletController extends Controller
             'Resolve customers on the waiting list.' => (clone $bookings)->where('status', 'WAITING')->exists(),
             'Resolve pending supplier receipts.' => (clone $purchaseLines)
                 ->leftJoin('stock_batches as b', 'b.purchase_line_id', '=', 'pl.purchase_line_id')
-                ->whereNull('b.batch_id')->exists(),
+                ->whereNull('b.batch_id')
+                ->whereNotExists(fn ($query) => $query->from('supplier_allocations as allocation')
+                    ->whereColumn('allocation.purchase_line_id', 'pl.purchase_line_id')->where('allocation.status', 'CANCELLED'))
+                ->exists(),
             'Clear remaining inventory, including expired stock.' => $batches->where('b.quantity_remaining', '>', 0)->exists(),
         ];
 

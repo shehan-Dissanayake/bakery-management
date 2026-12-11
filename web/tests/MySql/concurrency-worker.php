@@ -43,7 +43,7 @@ try {
     $actor = User::query()->findOrFail((int) getenv('MYSQL_INVENTORY_WORKER_USER_ID'));
     if (
         ! $actor->is_active
-        || ! in_array($actor->role, ['BUSINESS_OWNER', 'OUTLET_STAFF'], true)
+        || ! in_array($actor->role, ['BUSINESS_OWNER', 'OUTLET_STAFF', 'SUPPLIER'], true)
         || (
             $actor->role === 'OUTLET_STAFF'
             && (
@@ -174,6 +174,25 @@ try {
     $sessionController = $application->make(OwnerSessionController::class);
 
     switch ($action) {
+        case 'supplier-price':
+            $application->make(\App\Http\Controllers\SupplierOfferController::class)->store($request);
+            break;
+        case 'allocation-confirm':
+        case 'allocation-receive':
+        case 'allocation-start':
+        case 'allocation-replace':
+            $controller = $application->make(\App\Http\Controllers\SupplierAllocationController::class);
+            $reference = (string) getenv('MYSQL_INVENTORY_WORKER_REFERENCE');
+            match ($action) {
+                'allocation-confirm' => $controller->confirm($request, $reference),
+                'allocation-receive' => $controller->receive($request, $reference, (int) $input['allocation_id'], $application->make(\App\Services\PurchaseReceiving::class)),
+                'allocation-start' => $controller->start($request, (int) $input['allocation_id']),
+                'allocation-replace' => $controller->replace($request, $reference, (int) $input['allocation_id']),
+            };
+            break;
+        case 'cancel':
+            $sessionController->cancelOrder($request, (string) getenv('MYSQL_INVENTORY_WORKER_REFERENCE'));
+            break;
         case 'confirm':
             $sessionController->confirmOrder($request, (string) getenv('MYSQL_INVENTORY_WORKER_REFERENCE'));
             break;

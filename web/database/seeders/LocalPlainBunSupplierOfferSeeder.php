@@ -46,16 +46,8 @@ class LocalPlainBunSupplierOfferSeeder extends Seeder
                         ->update(['is_active' => true]);
                 }
 
-                DB::table('supplier_offers')->updateOrInsert(
-                    [
-                        'supplier_id' => $supplierId,
-                        'variant_id' => $variantIds->first(),
-                    ],
-                    [
-                        'unit_cost' => $demo['unit_cost'],
-                        'is_active' => true,
-                        'updated_at' => now(),
-                    ],
+                app(\App\Services\SupplierOfferPricing::class)->save(
+                    $supplierId, (int) $variantIds->first(), $demo['unit_cost'], null, 'LOCAL_DEMO',
                 );
             }
         });

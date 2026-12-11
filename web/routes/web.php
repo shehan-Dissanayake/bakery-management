@@ -162,6 +162,8 @@ Route::middleware(['auth', 'account.access:BUSINESS_OWNER'])->group(function () 
     Route::post('/owner/replenishment/purchase-lines/{purchase_line_id}/receive', [OwnerSessionController::class, 'receiveReplenishmentStock'])
         ->name('owner.replenishment.receive');
 
+    Route::get('/owner/price-history', \App\Http\Controllers\OwnerPriceHistoryController::class)->name('owner.price-history');
+
     Route::get('/owner/catalog', [OwnerCatalogController::class, 'index'])
         ->name('owner.catalog');
 
@@ -197,6 +199,16 @@ Route::middleware(['auth', 'account.access:BUSINESS_OWNER'])->group(function () 
 
     Route::get('/owner/orders/{order_reference}', [OwnerSessionController::class, 'orderDetails'])
         ->name('owner.orders.show');
+
+    Route::prefix('/owner/orders/{reference}/allocations')->name('owner.allocations.')->controller(\App\Http\Controllers\SupplierAllocationController::class)->group(function (): void {
+        Route::get('/', 'show')->name('show');
+        Route::post('/schedule', 'schedule')->name('schedule');
+        Route::post('/confirm', 'confirm')->name('confirm');
+        Route::post('/lines/{lineId}', 'save')->whereNumber('lineId')->name('save');
+        Route::delete('/{allocationId}', 'remove')->whereNumber('allocationId')->name('remove');
+        Route::post('/{allocationId}/replace', 'replace')->whereNumber('allocationId')->name('replace');
+        Route::post('/{allocationId}/receive', 'receive')->whereNumber('allocationId')->name('receive');
+    });
 
     Route::post('/owner/orders/{order_reference}/lines/{order_line_id}/purchase', [OwnerSessionController::class, 'recordPurchase'])
         ->name('owner.orders.purchase.store');
@@ -272,6 +284,9 @@ Route::middleware(['auth', 'account.access:BUSINESS_OWNER,OUTLET_STAFF'])->group
 Route::middleware(['auth', 'account.access:SUPPLIER'])->group(function () {
     Route::get('/supplier/offers', [SupplierOfferController::class, 'index'])
         ->name('supplier.offers');
+
+    Route::get('/supplier/assignments', [\App\Http\Controllers\SupplierAllocationController::class, 'supplier'])->name('supplier.assignments');
+    Route::post('/supplier/assignments/{allocationId}/start', [\App\Http\Controllers\SupplierAllocationController::class, 'start'])->whereNumber('allocationId')->name('supplier.assignments.start');
 
     Route::get('/supplier/purchases', [SupplierOfferController::class, 'purchases'])
         ->name('supplier.purchases');

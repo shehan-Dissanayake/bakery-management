@@ -57,7 +57,9 @@ class OwnerCatalogManagementTest extends TestCase
     {
         $this->createSchema();
         $unused = $this->createProduct('Unused bun');
-        $unusedVariant = $this->createVariant($unused, '60.000', 'UNUSED-BUN', '50.00');
+        $unusedVariant = DB::table('product_variants')->insertGetId([
+            'product_id' => $unused, 'weight_grams' => 60, 'sku' => 'UNUSED-BUN',
+        ], 'variant_id');
         $ordered = $this->createProduct('Ordered bun');
         $orderedVariant = $this->createVariant($ordered, '60.000', 'ORDERED-BUN', '65.00');
         DB::table('customer_order_lines')->insert([
@@ -269,6 +271,35 @@ class OwnerCatalogManagementTest extends TestCase
             ->assertSee('Rs. 70');
     }
 
+    public function test_daily_price_history_carries_prices_and_lists_intraday_changes(): void
+    {
+        $this->createSchema();
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-12 03:00:00', 'UTC'));
+        $variant = $this->createVariant($this->createProduct('Plain Bun'), '60.000', 'PLAIN-60', '60.00');
+        $price = route('owner.catalog.variants.price.store', $variant);
+        $this->actingAs($this->owner())->post($price, ['unit_price' => '63.00'])->assertSessionHasNoErrors();
+        $this->post($price, ['unit_price' => '65.00'])->assertSessionHasNoErrors();
+        $this->post($price, ['unit_price' => '65'])->assertSessionHasNoErrors();
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-14 03:00:00', 'UTC'));
+        $this->post($price, ['unit_price' => '70.00'])->assertSessionHasNoErrors();
+        $this->assertDatabaseCount('retail_prices', 4);
+
+        $report = $this->get(route('owner.price-history', [
+            'view' => 'daily', 'category' => 'retail', 'variant_id' => $variant,
+            'start' => '2026-12-12', 'end' => '2026-12-14',
+        ]))->assertOk()->assertSee('Daily price report');
+        $days = $report->viewData('days')->items();
+        $this->assertEquals(60, $days[0]['opening']);
+        $this->assertEquals([63, 65], $days[0]['changes']->pluck('new_price')->all());
+        $this->assertNotSame($days[0]['changes'][0]->effective_at, $days[0]['changes'][1]->effective_at);
+        $this->assertEquals(65, $days[1]['opening']);
+        $this->assertEquals(65, $days[1]['closing']);
+        $this->assertCount(0, $days[1]['changes']);
+        $this->assertEquals(70, $days[2]['closing']);
+        $this->actingAs($this->user('OUTLET_STAFF', true))->get(route('owner.price-history'))->assertForbidden();
+        $this->travelBack();
+    }
+
     private function owner(): User
     {
         return $this->user('BUSINESS_OWNER', true);
@@ -391,5 +422,8 @@ class OwnerCatalogManagementTest extends TestCase
             $table->dateTime('updated_at', 6)->nullable();
             $table->unique(['supplier_id', 'variant_id']);
         });
+
+        (require database_path('migrations/2026_12_11_000001_create_supplier_allocations.php'))->up();
+        (require database_path('migrations/2026_12_11_000002_add_procurement_price_history.php'))->up();
     }
 }

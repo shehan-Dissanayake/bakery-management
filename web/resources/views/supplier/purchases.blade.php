@@ -29,8 +29,14 @@
                                 <td>{{ $line->product_name }} · {{ rtrim(rtrim(number_format((float) $line->weight_grams, 3, '.', ''), '0'), '.') }} g</td>
                                 <td>{{ $line->outlet_name ?? 'Not assigned' }}</td>
                                 <td>{{ $line->quantity_ordered }}</td>
-                                <td>Rs. {{ number_format((float) $line->agreed_unit_cost, 2) }}</td>
-                                <td>{{ $line->quantity_received }} of {{ $line->quantity_ordered }}</td>
+                                <td>Rs. {{ number_format((float) $line->agreed_unit_cost, 2) }} @if ($line->pricing_method === 'NEGOTIATED')<br><small>Special agreed price</small>@endif</td>
+                                <td>
+                                    @if ($line->allocation_status === 'CANCELLED')
+                                        Assignment cancelled
+                                    @else
+                                        {{ $line->quantity_received }} of {{ $line->quantity_ordered }}
+                                    @endif
+                                </td>
                             </tr>
                         @endforeach
                     </tbody>

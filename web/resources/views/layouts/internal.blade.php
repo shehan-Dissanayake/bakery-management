@@ -45,6 +45,7 @@
                        href="{{ route('owner.catalog') }}" @if (request()->routeIs('owner.catalog*')) aria-current="page" @endif>
                         Catalog
                     </a>
+                    <a class="portal-nav__link" href="{{ route('owner.price-history') }}" @if (request()->routeIs('owner.price-history')) aria-current="page" @endif>Price history</a>
                     <a @class(['portal-nav__link', 'is-active' => request()->routeIs('owner.packaging*')])
                        href="{{ route('owner.packaging') }}" @if (request()->routeIs('owner.packaging')) aria-current="page" @endif>Packaging</a>
                     <a @class(['portal-nav__link', 'is-active' => request()->routeIs('owner.delivery*')])
@@ -78,6 +79,7 @@
                         <a href="{{ route('owner.users') }}">Staff &amp; suppliers</a>
                         <a href="{{ route('owner.customers') }}">Customers</a>
                         <a href="{{ route('owner.catalog') }}">Catalog</a>
+                        <a href="{{ route('owner.price-history') }}">Price history</a>
                         <a href="{{ route('owner.packaging') }}">Packaging</a>
                         <a href="{{ route('owner.delivery') }}">Delivery settings</a>
                         <a href="{{ route('owner.inventory') }}">Inventory</a>
@@ -135,6 +137,7 @@
             @elseif ($currentUser?->role === 'SUPPLIER')
                 <nav class="portal-nav" aria-label="Supplier navigation">
                     <a class="portal-nav__link" href="{{ route('supplier.offers') }}" @if (request()->routeIs('supplier.offers')) aria-current="page" @endif>Offers</a>
+                    <a class="portal-nav__link" href="{{ route('supplier.assignments') }}">Assignments</a>
                     <a class="portal-nav__link" href="{{ route('supplier.purchases') }}" @if (request()->routeIs('supplier.purchases')) aria-current="page" @endif>Purchase history</a>
                 </nav>
                 <form class="portal-header__signout portal-header__signout--desktop" method="POST" action="{{ route('supplier.logout') }}">
@@ -145,6 +148,7 @@
                     <summary aria-label="Open supplier navigation">Menu</summary>
                     <nav class="portal-mobile-nav__panel" aria-label="Supplier navigation">
                         <a href="{{ route('supplier.offers') }}">Offers</a>
+                        <a href="{{ route('supplier.assignments') }}">Assignments</a>
                         <a href="{{ route('supplier.purchases') }}">Purchase history</a>
                         <form method="POST" action="{{ route('supplier.logout') }}">
                             @csrf

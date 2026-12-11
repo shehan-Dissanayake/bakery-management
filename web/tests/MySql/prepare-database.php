@@ -92,6 +92,11 @@ if ($selectedDatabase !== $testDatabase) {
     exit(1);
 }
 
+if (! $connection->query('DROP TABLE IF EXISTS supplier_offer_prices, supplier_allocations, stock_adjustments')) {
+    fwrite(STDERR, "Could not reset supplier allocations and stock adjustment history in the isolated MySQL test database.\n");
+    exit(1);
+}
+
 if (! resetCustomerProfileSchema($connection)) {
     fwrite(STDERR, "Could not reset customer profile changes in the isolated MySQL test database.\n");
     exit(1);

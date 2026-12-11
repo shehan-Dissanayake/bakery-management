@@ -723,10 +723,245 @@ class OwnerOrderDetailsTest extends TestCase
             ->assertDontSee('Confirm order and reserve stock');
     }
 
+    public function test_event_procurement_splits_a_line_and_reserves_each_full_receipt_once(): void
+    {
+        $fixture = $this->purchaseFixture();
+        $this->installProcurementSchema();
+        $outlet = $this->createOutlet('Event outlet');
+        $requested = now('Asia/Colombo')->addDays(3)->toDateString();
+        $due = now('Asia/Colombo')->addDays(2)->toDateString();
+        $reference = $fixture['order_reference'];
+        DB::table('customer_orders')->update([
+            'order_type' => 'EVENT', 'fulfilling_outlet_id' => $outlet, 'requested_fulfilment_date' => $requested,
+            'grand_total_minor' => 1100000,
+        ]);
+        DB::table('customer_order_lines')->where('order_line_id', $fixture['order_line_id'])->update(['quantity_ordered' => 100]);
+        $product = DB::table('products')->insertGetId(['name' => 'Classic White Bun', 'is_active' => true], 'product_id');
+        $variant = DB::table('product_variants')->insertGetId(['product_id' => $product, 'sku' => 'WHITE-80', 'weight_grams' => 80], 'variant_id');
+        $secondLine = DB::table('customer_order_lines')->insertGetId([
+            'order_id' => $fixture['order_id'], 'variant_id' => $variant, 'quantity_ordered' => 50, 'selling_unit_price' => '100.00',
+        ], 'order_line_id');
+        $thirdSupplier = DB::table('suppliers')->insertGetId(['name' => 'Third supplier', 'is_active' => true], 'supplier_id');
+        $thirdOffer = DB::table('supplier_offers')->insertGetId([
+            'supplier_id' => $thirdSupplier, 'variant_id' => $variant, 'unit_cost' => '65.00', 'is_active' => true,
+        ], 'offer_id');
+        $supplier = DB::table('suppliers')->insertGetId(['name' => 'Second supplier', 'is_active' => true], 'supplier_id');
+        $offer = DB::table('supplier_offers')->insertGetId([
+            'supplier_id' => $supplier, 'variant_id' => $fixture['variant_id'], 'unit_cost' => '44.00', 'is_active' => true,
+        ], 'offer_id');
+        $this->actingAs($this->owner())->from(route('owner.allocations.show', $reference));
+        $this->get(route('owner.allocations.show', $reference))->assertOk()->assertSee('Lowest')->assertSee('PLAIN-60');
+        $save = route('owner.allocations.save', [$reference, $fixture['order_line_id']]);
+        $confirm = route('owner.allocations.confirm', $reference);
+        $first = ['offer' => $fixture['offer_id'].':4000', 'required_on' => $due, 'quantity' => 60];
+        $this->post($save, array_replace($first, ['offer' => "$thirdOffer:6500"]))->assertSessionHasErrors('allocation');
+        $this->post($save, $first)->assertSessionHasNoErrors();
+        $this->post($save, ['offer' => "$offer:4400", 'required_on' => $due, 'quantity' => 60])->assertSessionHasErrors('allocation');
+        $this->post($confirm)->assertSessionHasErrors('allocation');
+        $this->post($save, ['offer' => "$offer:4400", 'required_on' => $due, 'quantity' => 40])->assertSessionHasNoErrors();
+        $this->post(route('owner.allocations.save', [$reference, $secondLine]), [
+            'offer' => "$thirdOffer:6500", 'required_on' => $due, 'quantity' => 50,
+        ])->assertSessionHasNoErrors();
+        $this->get(route('owner.allocations.show', $reference))->assertOk()->assertSee('7,410.00');
+        DB::table('supplier_offers')->where('offer_id', $fixture['offer_id'])->update(['unit_cost' => '42.00']);
+        $this->post($confirm)->assertSessionHasErrors('allocation');
+        $this->assertDatabaseCount('purchases', 0);
+        $id = DB::table('supplier_allocations')->where('offer_id', $fixture['offer_id'])->value('id');
+        DB::table('supplier_offers')->where('offer_id', $fixture['offer_id'])->update(['unit_cost' => '40.00']);
+        $this->post($save, array_replace($first, ['allocation_id' => $id]))->assertSessionHasNoErrors();
+        $this->post($confirm)->assertSessionHasNoErrors();
+        $this->post($confirm)->assertSessionHasNoErrors();
+        $this->assertDatabaseCount('purchases', 3);
+        DB::table('supplier_offers')->where('offer_id', $fixture['offer_id'])->update(['unit_cost' => '50.00']);
+        $this->assertDatabaseHas('purchase_lines', ['offer_id' => $fixture['offer_id'], 'agreed_unit_cost' => '40.00']);
+        $supplierUser = new User;
+        $supplierUser->forceFill(['user_id' => 2, 'role' => 'SUPPLIER', 'is_active' => true, 'supplier_id' => $fixture['supplier_id']]);
+        $otherAllocation = DB::table('supplier_allocations')->where('offer_id', $offer)->value('id');
+        $this->actingAs($supplierUser)->get(route('supplier.assignments'))->assertOk()->assertSee('60 units')
+            ->assertDontSee('Classic White Bun')->assertDontSee('A Customer')->assertDontSee('11,000.00');
+        $this->post(route('supplier.assignments.start', $otherAllocation))->assertNotFound();
+        $this->get(route('owner.allocations.show', $reference))->assertForbidden();
+        $this->post(route('supplier.assignments.start', $id))->assertSessionHasNoErrors();
+        $this->actingAs($this->owner())->post(route('owner.allocations.replace', [$reference, $id]), [
+            'offer' => "$offer:4400", 'required_on' => $due,
+        ])->assertSessionHasErrors('allocation');
+        $receive = route('owner.allocations.receive', [$reference, $id]);
+        $this->post($receive, ['quantity' => 30, 'expiry_date' => $requested])->assertSessionHasErrors('allocation');
+        $this->post($receive, ['quantity' => 60, 'expiry_date' => $requested])->assertSessionHasNoErrors();
+        $this->post($receive, ['quantity' => 60, 'expiry_date' => $requested])->assertSessionHasNoErrors();
+        $this->post($receive, ['quantity' => 61, 'expiry_date' => $requested])->assertSessionHasErrors('allocation');
+        $this->post(route('owner.allocations.replace', [$reference, $id]), [
+            'offer' => "$offer:4400", 'required_on' => $due,
+        ])->assertSessionHasErrors('allocation');
+        $this->assertDatabaseCount('stock_batches', 1);
+        $this->assertDatabaseHas('stock_reservations', ['quantity_reserved' => 60, 'status' => 'ACTIVE']);
+        $this->post(route('owner.orders.confirm', $reference))->assertSessionHasErrors('allocation');
+        $this->post(route('owner.orders.cancel', $reference))->assertSessionHasErrors('allocation');
+        $second = DB::table('supplier_allocations')->where('offer_id', $offer)->value('id');
+        $this->post(route('owner.allocations.receive', [$reference, $second]), ['quantity' => 40, 'expiry_date' => $requested])->assertSessionHasNoErrors();
+        $third = DB::table('supplier_allocations')->where('offer_id', $thirdOffer)->value('id');
+        $this->post(route('owner.allocations.receive', [$reference, $third]), ['quantity' => 50, 'expiry_date' => $requested])->assertSessionHasNoErrors();
+        $this->get(route('owner.allocations.show', $reference))->assertOk()->assertSee('7,410.00')->assertSee('Confirm customer order');
+        $this->post(route('owner.orders.confirm', $reference))->assertSessionHasNoErrors();
+        $this->post(route('owner.orders.confirm', $reference))->assertSessionHasNoErrors();
+        $this->assertDatabaseCount('stock_reservations', 3);
+        $this->assertDatabaseHas('customer_orders', ['status' => 'CONFIRMED', 'grand_total_minor' => 1100000]);
+        $this->post(route('owner.orders.fulfill', $reference))->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('customer_orders', ['status' => 'FULFILLED', 'grand_total_minor' => 1100000]);
+        $this->assertDatabaseCount('stock_movements', 6);
+    }
+
+    public function test_legacy_bulk_schedule_reassignment_and_safe_cancellation_are_audited(): void
+    {
+        $fixture = $this->purchaseFixture();
+        $this->installProcurementSchema();
+        $activeOutlet = $this->createOutlet('Assigned outlet');
+        $inactiveOutlet = $this->createOutlet('Inactive outlet', false);
+        $date = now('Asia/Colombo')->addDay()->toDateString();
+        $past = now('Asia/Colombo')->subDay()->toDateString();
+        $reference = $fixture['order_reference'];
+        $order = DB::table('customer_orders')->where('order_reference', $reference);
+        $order->update(['order_type' => 'BULK']);
+        $schedule = route('owner.allocations.schedule', $reference);
+        $save = route('owner.allocations.save', [$reference, $fixture['order_line_id']]);
+        $offer = $fixture['offer_id'].':4000';
+        $draft = ['offer' => $offer, 'quantity' => 5, 'required_on' => $date];
+
+        $this->actingAs($this->owner())->from(route('owner.allocations.show', $reference));
+        $this->post($schedule, ['outlet_id' => $inactiveOutlet, 'requested_on' => $date])->assertSessionHasErrors('allocation');
+        $this->post($schedule, ['outlet_id' => $activeOutlet, 'requested_on' => $past])->assertSessionHasErrors('allocation');
+        $this->assertNull($order->value('requested_fulfilment_date'));
+        $this->post($schedule, ['outlet_id' => $activeOutlet, 'requested_on' => $date])->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('customer_orders', ['order_id' => $fixture['order_id'], 'requested_fulfilment_date' => $date, 'procurement_scheduled_by' => 1]);
+        $this->post($save, array_replace($draft, ['quantity' => 0]))->assertSessionHasErrors('quantity');
+        $this->post($save, array_replace($draft, ['required_on' => $past]))->assertSessionHasErrors('allocation');
+        $this->post($save, array_replace($draft, ['required_on' => now('Asia/Colombo')->addDays(2)->toDateString()]))->assertSessionHasErrors('allocation');
+        DB::table('supplier_offers')->where('offer_id', $fixture['offer_id'])->update(['is_active' => false]);
+        $this->post($save, $draft)->assertSessionHasErrors('allocation');
+        DB::table('supplier_offers')->where('offer_id', $fixture['offer_id'])->update(['is_active' => true]);
+        DB::table('suppliers')->where('supplier_id', $fixture['supplier_id'])->update(['is_active' => false]);
+        $this->get(route('owner.allocations.show', $reference))->assertOk()->assertDontSee('Demo Purchase Supplier');
+        $this->post($save, $draft)->assertSessionHasErrors('allocation');
+        DB::table('suppliers')->where('supplier_id', $fixture['supplier_id'])->update(['is_active' => true]);
+
+        $this->post($save, $draft)->assertSessionHasNoErrors();
+        $this->post(route('owner.allocations.confirm', $reference))->assertSessionHasNoErrors();
+        $original = DB::table('supplier_allocations')->sole();
+        $replacementSupplier = DB::table('suppliers')->insertGetId(['name' => 'Replacement supplier', 'is_active' => true], 'supplier_id');
+        $alternative = DB::table('supplier_offers')->insertGetId([
+            'supplier_id' => $replacementSupplier, 'variant_id' => $fixture['variant_id'], 'unit_cost' => '43.00', 'is_active' => true,
+        ], 'offer_id');
+        $this->post(route('owner.allocations.replace', [$reference, $original->id]), [
+            'offer' => "$alternative:4300", 'required_on' => $date,
+        ])->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('supplier_allocations', ['id' => $original->id, 'status' => 'CANCELLED', 'closed_by' => 1]);
+        $this->assertDatabaseHas('supplier_allocations', ['status' => 'ASSIGNED', 'replaces_id' => $original->id, 'quantity' => 5]);
+        $this->post(route('owner.allocations.receive', [$reference, $original->id]), [
+            'quantity' => 5, 'expiry_date' => $date,
+        ])->assertSessionHasErrors('allocation');
+        $this->post(route('owner.orders.cancel', $reference))->assertSessionHasNoErrors();
+        $this->assertDatabaseCount('purchase_lines', 2);
+        $this->assertDatabaseCount('stock_batches', 0);
+        $this->assertSame(2, DB::table('supplier_allocations')->where('status', 'CANCELLED')->count());
+        $this->assertSame('CANCELLED', $order->value('status'));
+    }
+
+    public function test_negotiated_bulk_pricing_snapshots_special_costs_and_preserves_regular_offers(): void
+    {
+        $fixture = $this->purchaseFixture();
+        $this->installProcurementSchema();
+        $outlet = $this->createOutlet('Negotiation outlet');
+        $requested = now('Asia/Colombo')->addDays(3)->toDateString();
+        $reference = $fixture['order_reference'];
+        DB::table('customer_orders')->update([
+            'order_type' => 'BULK', 'fulfilling_outlet_id' => $outlet, 'requested_fulfilment_date' => $requested,
+            'grand_total_minor' => 1145000,
+        ]);
+        DB::table('customer_order_lines')->where('order_line_id', $fixture['order_line_id'])->update(['quantity_ordered' => 75]);
+        $product = DB::table('products')->insertGetId(['name' => 'Classic White Bun', 'is_active' => true], 'product_id');
+        $variant = DB::table('product_variants')->insertGetId(['product_id' => $product, 'sku' => 'WHITE-80', 'weight_grams' => 80], 'variant_id');
+        $secondLine = DB::table('customer_order_lines')->insertGetId([
+            'order_id' => $fixture['order_id'], 'variant_id' => $variant, 'quantity_ordered' => 50, 'selling_unit_price' => 100,
+        ], 'order_line_id');
+        $otherOffer = DB::table('supplier_offers')->insertGetId([
+            'supplier_id' => $fixture['supplier_id'], 'variant_id' => $variant, 'unit_cost' => 75, 'is_active' => true,
+        ], 'offer_id');
+        $this->actingAs($this->owner())->from(route('owner.allocations.show', $reference));
+        $save = route('owner.allocations.save', [$reference, $fixture['order_line_id']]);
+        $special = [
+            'offer' => $fixture['offer_id'].':4000', 'required_on' => $requested, 'quantity' => 75,
+            'pricing_method' => 'NEGOTIATED', 'negotiated_unit_cost' => '35.00',
+        ];
+        $this->post($save, $special)->assertSessionHasErrors('negotiation_note');
+        $special['negotiation_note'] = 'Volume agreement';
+        foreach (['-1', '0', '1.001'] as $invalid) {
+            $this->post($save, array_replace($special, ['negotiated_unit_cost' => $invalid]))->assertSessionHasErrors('negotiated_unit_cost');
+        }
+        $this->post($save, $special)->assertSessionHasNoErrors();
+        $this->post(route('owner.allocations.save', [$reference, $secondLine]), array_replace($special, [
+            'offer' => "$otherOffer:7500", 'quantity' => 50, 'negotiated_unit_cost' => '65.00',
+        ]))->assertSessionHasNoErrors();
+        $this->get(route('owner.allocations.show', $reference))->assertOk()
+            ->assertSee('Rs. 5,875.00')->assertSee('Rs. 875.00');
+        DB::table('supplier_offers')->where('offer_id', $fixture['offer_id'])->update(['unit_cost' => 45]);
+        $confirm = route('owner.allocations.confirm', $reference);
+        $this->post($confirm)->assertSessionHasErrors('allocation');
+        $this->assertDatabaseCount('purchase_lines', 0);
+        DB::table('supplier_offers')->where('offer_id', $fixture['offer_id'])->update(['unit_cost' => 40]);
+        $this->post($confirm)->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('purchase_lines', ['offer_id' => $fixture['offer_id'], 'agreed_unit_cost' => 35]);
+        $this->assertDatabaseHas('purchase_lines', ['offer_id' => $otherOffer, 'agreed_unit_cost' => 65]);
+        $this->assertDatabaseHas('supplier_offers', ['offer_id' => $fixture['offer_id'], 'unit_cost' => 40]);
+        $this->assertDatabaseHas('supplier_offers', ['offer_id' => $otherOffer, 'unit_cost' => 75]);
+        $this->assertDatabaseHas('customer_orders', ['grand_total_minor' => 1145000]);
+        $this->post($save, $special)->assertSessionHasErrors('allocation');
+
+        DB::table('users')->insert(['user_id' => 2]);
+        $pricing = app(\App\Services\SupplierOfferPricing::class);
+        $pricing->save($fixture['supplier_id'], $fixture['variant_id'], '45.00', 2);
+        $pricing->save($fixture['supplier_id'], $variant, '80.00', 2);
+        $this->assertEquals([40, 45], DB::table('supplier_offer_prices')->where('offer_id', $fixture['offer_id'])
+            ->orderBy('effective_from')->pluck('unit_cost')->all());
+        $this->post(route('owner.replenishment.store'), [
+            'outlet_id' => $outlet, 'variant_id' => $fixture['variant_id'], 'offer_id' => $fixture['offer_id'],
+            'quantity' => 5, 'displayed_unit_cost' => '45.00',
+        ])->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('purchase_lines', ['order_line_id' => null, 'offer_id' => $fixture['offer_id'], 'agreed_unit_cost' => 45]);
+        $this->assertDatabaseHas('purchase_lines', ['order_line_id' => $fixture['order_line_id'], 'agreed_unit_cost' => 35]);
+
+        $supplier = new User;
+        $supplier->forceFill(['user_id' => 2, 'role' => 'SUPPLIER', 'is_active' => true, 'supplier_id' => $fixture['supplier_id']]);
+        $this->actingAs($supplier)->get(route('supplier.assignments'))->assertOk()
+            ->assertSee('Special agreed price')->assertSee('2,625.00')->assertDontSee('Volume agreement');
+        $this->post($save, $special)->assertForbidden();
+        $this->get(route('owner.price-history'))->assertForbidden();
+    }
+
+    private function installProcurementSchema(): void
+    {
+        Schema::create('users', fn (Blueprint $table) => $table->id('user_id'));
+        DB::table('users')->insert(['user_id' => 1]);
+        Schema::table('customer_orders', function (Blueprint $table): void {
+            $table->string('order_type')->default('STANDARD');
+            $table->date('requested_fulfilment_date')->nullable();
+            $table->unsignedBigInteger('grand_total_minor')->nullable();
+        });
+        $migration = require database_path('migrations/2026_12_11_000001_create_supplier_allocations.php');
+        $migration->up();
+        Schema::create('retail_prices', function (Blueprint $table): void {
+            $table->id('retail_price_id');
+            $table->unsignedBigInteger('variant_id');
+            $table->decimal('unit_price', 12, 2);
+            $table->dateTime('effective_from', 6);
+            $table->unsignedBigInteger('set_by');
+        });
+        (require database_path('migrations/2026_12_11_000002_add_procurement_price_history.php'))->up();
+    }
+
     public function test_bulk_and_event_orders_cannot_reserve_or_fulfill_outlet_stock(): void
     {
         $fixture = $this->receivingFixture();
-        Schema::table('customer_orders', fn (Blueprint $table) => $table->string('order_type')->default('STANDARD'));
+        $this->installProcurementSchema();
         $outlet = $this->createOutlet('Confirmation Outlet');
         $this->createReceivedBatch($fixture, $outlet, 10, today()->addDays(5)->toDateString());
         $reference = $fixture['order_reference'];
@@ -734,12 +969,12 @@ class OwnerOrderDetailsTest extends TestCase
         $this->actingAs($this->owner())->from($details);
 
         foreach (['BULK', 'EVENT'] as $type) {
-            DB::table('customer_orders')->where('order_reference', $reference)->update(['status' => 'SUBMITTED', 'order_type' => $type]);
+            DB::table('customer_orders')->where('order_reference', $reference)->update(['status' => 'SUBMITTED', 'order_type' => $type, 'fulfilling_outlet_id' => null]);
             $this->get($details)->assertOk()->assertSee('Supplier allocation is required')
                 ->assertDontSee('Confirm order and reserve stock');
             $this->post(route('owner.orders.confirm', $reference), ['outlet_id' => $outlet])->assertSessionHasErrors('order');
             DB::table('customer_orders')->where('order_reference', $reference)->update(['status' => 'CONFIRMED', 'fulfilling_outlet_id' => $outlet]);
-            $this->post(route('owner.orders.fulfill', $reference))->assertSessionHasErrors('fulfillment');
+            $this->post(route('owner.orders.fulfill', $reference))->assertSessionHasErrors('allocation');
         }
 
         $this->assertDatabaseCount('stock_reservations', 0);
@@ -1487,6 +1722,7 @@ class OwnerOrderDetailsTest extends TestCase
             $table->unsignedBigInteger('supplier_id');
             $table->unsignedBigInteger('variant_id');
             $table->decimal('unit_cost', 12, 2);
+            $table->dateTime('updated_at', 6)->nullable();
             $table->boolean('is_active');
         });
 

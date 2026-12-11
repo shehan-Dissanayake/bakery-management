@@ -66,6 +66,10 @@ class SupplierOfferSubmissionTest extends TestCase
         $this->assertSame(1, DB::table('supplier_offers')->count());
         $this->assertSame(39.25, (float) DB::table('supplier_offers')->value('unit_cost'));
         $this->assertSame(35.5, (float) DB::table('purchase_lines')->value('agreed_unit_cost'));
+        $this->post(route('supplier.offers.store'), ['variant_id' => $variantId, 'unit_cost' => '39.25'])->assertSessionHasNoErrors();
+        $history = DB::table('supplier_offer_prices')->orderBy('effective_from')->get();
+        $this->assertEquals([35.50, 39.25], $history->pluck('unit_cost')->all());
+        $this->assertNotSame($history[0]->effective_from, $history[1]->effective_from);
         $this->assertSame(1, DB::table('purchase_lines')->count());
         $this->get(route('owner.orders'))->assertForbidden();
     }
@@ -78,7 +82,8 @@ class SupplierOfferSubmissionTest extends TestCase
         $variantId = $this->createCatalogVariant('Chocolate Bun', '100.000');
         $ownOfferId = $this->createOffer($supplierId, $variantId, '20.00');
         $otherOfferId = $this->createOffer($otherSupplierId, $variantId, '999.00');
-        $this->actingAs($this->supplierUser($supplierId))
+        $this->createStoredSupplierUser($supplierId, 'history-supplier@example.test', 'test-password');
+        $this->actingAs(User::query()->where('email', 'history-supplier@example.test')->firstOrFail())
             ->get(route('supplier.offers'))
             ->assertOk()
             ->assertSee('Visible Supplier')
@@ -351,5 +356,14 @@ class SupplierOfferSubmissionTest extends TestCase
             $table->decimal('agreed_unit_cost', 12, 2);
             $table->unsignedBigInteger('order_line_id')->nullable();
         });
+
+        Schema::create('supplier_allocations', function (Blueprint $table): void {
+            $table->unsignedBigInteger('purchase_line_id');
+            $table->string('status');
+        });
+        Schema::table('supplier_allocations', function (Blueprint $table): void {
+            $table->timestamp('confirmed_at')->nullable();
+        });
+        (require database_path('migrations/2026_12_11_000002_add_procurement_price_history.php'))->up();
     }
 }

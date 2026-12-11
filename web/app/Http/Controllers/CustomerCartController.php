@@ -120,14 +120,14 @@ class CustomerCartController extends Controller
             ->first(['o.*', 'outlet.outlet_name as fulfilling_outlet_name']) : null;
 
         return view('storefront.confirmation', [
-            'orderReference' => $reference,
-            'orderStatus' => session('order_status', 'SUBMITTED'),
+            'orderNumber' => $order ? \App\Support\OrderNumber::fromId($order->order_id) : null,
+            'orderStatus' => $order->status ?? session('order_status', 'SUBMITTED'),
             'cartCount' => array_sum(session(self::CART_KEY, [])),
             'order' => $order,
             'orderLines' => $order ? DB::table('customer_order_lines as l')
                 ->join('product_variants as v', 'v.variant_id', '=', 'l.variant_id')->join('products as p', 'p.product_id', '=', 'v.product_id')
                 ->where('l.order_id', $order->order_id)->orderBy('l.order_line_id')
-                ->get(['l.*', 'p.name as product_name']) : collect(),
+                ->get(['l.*', 'p.name as product_name', 'v.weight_grams']) : collect(),
         ]);
     }
 

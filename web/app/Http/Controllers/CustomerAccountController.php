@@ -219,11 +219,28 @@ class CustomerAccountController extends Controller
             ->pluck('fulfilling_outlet_id')->filter()->unique();
         $outletNames = $outletIds->isEmpty() ? collect() : DB::table('outlets')->whereIn('outlet_id', $outletIds)->pluck('outlet_name', 'outlet_id');
 
-        $orders->through(function ($order) use ($linesByOrder, $outletNames) {
+        $procurementIds = $orders->getCollection()->filter(fn ($order) => $order->status === 'SOURCING'
+            && ! \App\Support\OnlineOrderType::usesOutletStock($order))->pluck('order_id');
+        $productionOrders = $procurementIds->isEmpty() ? collect() : DB::table('supplier_allocations as allocation')
+            ->join('customer_order_lines as line', 'line.order_line_id', '=', 'allocation.order_line_id')
+            ->whereIn('line.order_id', $procurementIds)
+            ->whereIn('allocation.status', ['IN_PRODUCTION', 'RECEIVED'])
+            ->distinct()->pluck('line.order_id')->flip();
+
+        $orders->through(function ($order) use ($linesByOrder, $outletNames, $productionOrders) {
             $order->number = OrderNumber::fromId($order->order_id);
             $order->items = $linesByOrder->get($order->order_id, collect());
             $order->total = isset($order->grand_total_minor) ? $order->grand_total_minor / 100 : $order->items->sum('line_total');
             $order->fulfilling_outlet_name = $outletNames->get($order->fulfilling_outlet_id ?? 0);
+
+            $order->procurement_progress = match (true) {
+                \App\Support\OnlineOrderType::usesOutletStock($order) => null,
+                $order->status === 'SUBMITTED' => 'Order submitted',
+                $order->status === 'SOURCING' && $productionOrders->has($order->order_id) => 'Preparing your order',
+                $order->status === 'SOURCING' => 'Bakery is arranging your order',
+                $order->status === 'CONFIRMED' => 'Order confirmed',
+                default => null,
+            };
 
             return $order;
         });

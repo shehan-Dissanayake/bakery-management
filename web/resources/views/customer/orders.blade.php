@@ -32,7 +32,7 @@
                             </time>
                         </div>
                         <span class="customer-order-card__status" data-status="{{ strtolower($order->status) }}">
-                            {{ ucfirst(strtolower($order->status)) }}
+                            {{ $order->procurement_progress ?? ucfirst(strtolower($order->status)) }}
                         </span>
                     </header>
                     @include('shared.order-fulfilment', ['order' => $order])

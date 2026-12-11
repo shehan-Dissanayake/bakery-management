@@ -123,10 +123,14 @@ class OwnerCatalogController extends Controller
                 $variantIds = DB::table('product_variants')->where('product_id', $product)
                     ->orderBy('variant_id')->lockForUpdate()->pluck('variant_id');
 
-                DB::table('retail_prices')->whereIn('variant_id', $variantIds)->delete();
+                if (DB::table('retail_prices')->whereIn('variant_id', $variantIds)->exists()) {
+                    throw ValidationException::withMessages(['product' => 'This product has selling price history. Hide it from the menu to retain that history.']);
+                }
                 DB::table('product_variants')->whereIn('variant_id', $variantIds)->delete();
                 DB::table('products')->where('product_id', $product)->delete();
             }, 3);
+        } catch (ValidationException $exception) {
+            return redirect()->route('owner.catalog')->withErrors($exception->errors());
         } catch (QueryException $exception) {
             $code = (int) ($exception->errorInfo[1] ?? 0);
             $foreignKeyFailure = $code === 1451
@@ -268,11 +272,16 @@ class OwnerCatalogController extends Controller
     {
         $latestPrice = DB::table('retail_prices')
             ->where('variant_id', $variantId)
-            ->max('effective_from');
+            ->orderByDesc('effective_from')->lockForUpdate()->first(['effective_from', 'unit_price']);
+        $unitPrice = $this->normalizeUnitPrice($unitPrice);
+        if ($latestPrice && $this->normalizeUnitPrice((string) $latestPrice->unit_price) === $unitPrice) {
+            return;
+        }
+
         $effectiveFrom = now();
 
         if ($latestPrice !== null) {
-            $latestEffectiveFrom = Carbon::parse($latestPrice);
+            $latestEffectiveFrom = Carbon::parse($latestPrice->effective_from);
 
             if ($latestEffectiveFrom->greaterThanOrEqualTo($effectiveFrom)) {
                 $effectiveFrom = $latestEffectiveFrom->addMicrosecond();
@@ -281,9 +290,10 @@ class OwnerCatalogController extends Controller
 
         DB::table('retail_prices')->insert([
             'variant_id' => $variantId,
-            'unit_price' => $this->normalizeUnitPrice($unitPrice),
+            'unit_price' => $unitPrice,
             'effective_from' => $effectiveFrom->format('Y-m-d H:i:s.u'),
             'set_by' => $ownerId,
+            'recorded_at' => $this->currentTimestamp(),
         ]);
     }
 

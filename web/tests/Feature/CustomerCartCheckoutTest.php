@@ -58,9 +58,10 @@ class CustomerCartCheckoutTest extends TestCase
         $this->assertSame(90.0, (float) $lines->get($chocolateBunId)->selling_unit_price);
         $this->get(route('catalog.confirmation'))
             ->assertOk()
-            ->assertSee($order->order_reference)
-            ->assertSee('has not confirmed it yet')
-            ->assertSee('Grand total Rs. 360.00');
+            ->assertSee(\App\Support\OrderNumber::fromId($order->order_id))
+            ->assertDontSee($order->order_reference)
+            ->assertSee('The bakery will review your order')
+            ->assertSee('Financial breakdown')->assertSee('Rs. 360.00');
         $this->get(route('catalog.cart'))->assertSee('Your cart is waiting for something warm.');
     }
 
