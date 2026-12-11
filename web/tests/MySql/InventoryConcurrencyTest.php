@@ -353,6 +353,174 @@ class InventoryConcurrencyTest extends TestCase
         $this->assertSame(1, DB::table('customer_profiles')->where('normalized_phone', $phone)->count());
     }
 
+    public function test_concurrent_supplier_plan_and_receipt_retries_commit_only_once(): void
+    {
+        [$catalog, $order, $allocation] = $this->procurementFixture();
+        $this->raceProcurement($catalog, $order, 'allocation-confirm', 'allocation-confirm');
+        $row = DB::table('supplier_allocations')->find($allocation);
+        $this->assertSame('ASSIGNED', $row->status);
+        $this->assertSame(1, DB::table('purchase_lines')->where('order_line_id', $order['order_line_id'])->count());
+
+        $input = ['allocation_id' => $allocation, 'quantity' => 7, 'expiry_date' => now('Asia/Colombo')->addDays(4)->toDateString()];
+        $this->raceProcurement($catalog, $order, 'allocation-receive', 'allocation-receive', $input, $input);
+        $batch = DB::table('stock_batches')->where('purchase_line_id', $row->purchase_line_id)->sole();
+        $this->assertSame(7, (int) $batch->quantity_remaining);
+        $this->assertSame(1, DB::table('stock_movements')->where('batch_id', $batch->batch_id)->count());
+        $this->assertSame(1, DB::table('stock_reservations')->where('batch_id', $batch->batch_id)->count());
+
+        $this->raceProcurement($catalog, $order, 'confirm', 'confirm');
+        $this->assertSame('CONFIRMED', DB::table('customer_orders')->where('order_id', $order['order_id'])->value('status'));
+        $this->assertSame(1, DB::table('stock_reservations')->where('batch_id', $batch->batch_id)->count());
+    }
+
+    #[TestWith(['allocation-replace'])]
+    #[TestWith(['cancel'])]
+    public function test_supplier_production_races_owner_commitment_changes(string $ownerAction): void
+    {
+        [$catalog, $order, $allocation] = $this->procurementFixture();
+        $this->raceProcurement($catalog, $order, 'allocation-confirm', 'allocation-confirm');
+        $other = $this->catalogFixture();
+        DB::table('supplier_offers')->where('offer_id', $other['offer_id'])->update(['variant_id' => $catalog['variant_id']]);
+        $supplier = DB::table('users')->insertGetId([
+            'email' => 'supplier-'.$catalog['token'].'@example.invalid',
+            'password_hash' => password_hash(Str::random(32), PASSWORD_DEFAULT),
+            'role' => 'SUPPLIER', 'supplier_id' => $catalog['supplier_id'], 'is_active' => true,
+        ], 'user_id');
+        $results = $this->raceProcurement($catalog, $order, 'allocation-start', $ownerAction,
+            ['allocation_id' => $allocation],
+            ['allocation_id' => $allocation, 'offer' => $other['offer_id'].':4000',
+                'required_on' => now('Asia/Colombo')->addDay()->toDateString()], $supplier);
+        $this->assertOneSuccessAndOneValidationFailure($results, 'allocation');
+        $row = DB::table('supplier_allocations')->find($allocation);
+        if ($row->status === 'CANCELLED') {
+            $this->assertNull($row->production_started_at);
+            $this->assertSame($ownerAction === 'cancel' ? 'CANCELLED' : 'SOURCING',
+                DB::table('customer_orders')->where('order_id', $order['order_id'])->value('status'));
+        } else {
+            $this->assertSame('IN_PRODUCTION', $row->status);
+            $this->assertNotNull($row->production_started_at);
+        }
+    }
+
+    public function test_allocation_receipt_racing_unrelated_pos_keeps_stock_reserved(): void
+    {
+        [$catalog, $order, $allocation] = $this->procurementFixture();
+        $this->raceProcurement($catalog, $order, 'allocation-confirm', 'allocation-confirm');
+        $code = 'ALLOCATION-'.$catalog['token'];
+        DB::table('pos_item_mappings')->insert([
+            'outlet_id' => $catalog['outlet_id'], 'pos_item_code' => $code, 'variant_id' => $catalog['variant_id'],
+        ]);
+        $results = $this->runCompetingRequests('outlets', 'outlet_id', $catalog['outlet_id'], [
+            'receive' => [
+                'action' => 'allocation-receive', 'owner_id' => $catalog['owner_id'], 'reference' => $order['reference'],
+                'input' => ['allocation_id' => $allocation, 'quantity' => 7, 'expiry_date' => now('Asia/Colombo')->addDays(4)->toDateString()],
+            ],
+            'pos' => [
+                'action' => 'pos', 'owner_id' => $catalog['owner_id'],
+                'input' => [
+                    'outlet_id' => $catalog['outlet_id'], 'pos_transaction_ref' => $code, 'sold_at' => now()->format('Y-m-d\TH:i'),
+                    'lines' => [['pos_item_code' => $code, 'quantity' => 1, 'actual_unit_price' => '60.00']],
+                ],
+            ],
+        ]);
+        $this->assertOneSuccessAndOneValidationFailure($results, 'lines.0.quantity');
+        $this->assertSame('success', $results['receive']['status']);
+        $batch = DB::table('stock_batches')->where('purchase_line_id', DB::table('supplier_allocations')->find($allocation)->purchase_line_id)->sole();
+        $this->assertSame(7, (int) $batch->quantity_remaining);
+        $this->assertSame(7, (int) DB::table('stock_reservations')->where('batch_id', $batch->batch_id)->where('status', 'ACTIVE')->sum('quantity_reserved'));
+        $this->assertSame(0, DB::table('pos_sales')->where('pos_transaction_ref', $code)->count());
+    }
+
+    public function test_allocation_receipt_racing_cancellation_has_no_partial_stock_changes(): void
+    {
+        [$catalog, $order, $allocation] = $this->procurementFixture();
+        $this->raceProcurement($catalog, $order, 'allocation-confirm', 'allocation-confirm');
+        $results = $this->raceProcurement($catalog, $order, 'allocation-receive', 'cancel', [
+            'allocation_id' => $allocation, 'quantity' => 7, 'expiry_date' => now('Asia/Colombo')->addDays(4)->toDateString(),
+        ]);
+        $this->assertOneSuccessAndOneValidationFailure($results, 'allocation');
+        $row = DB::table('supplier_allocations')->find($allocation);
+        $received = $results['first']['status'] === 'success';
+        $this->assertSame($received ? 'RECEIVED' : 'CANCELLED', $row->status);
+        $this->assertSame($received ? 'SOURCING' : 'CANCELLED', DB::table('customer_orders')->where('order_id', $order['order_id'])->value('status'));
+        $this->assertSame($received ? 1 : 0, DB::table('stock_batches')->where('purchase_line_id', $row->purchase_line_id)->count());
+        $this->assertSame($received ? 1 : 0, DB::table('stock_reservations')->where('order_line_id', $order['order_line_id'])->count());
+        $this->assertSame(1, DB::table('purchase_lines')->where('order_line_id', $order['order_line_id'])->count());
+    }
+
+    public function test_regular_offer_update_racing_negotiated_confirmation_preserves_price_review(): void
+    {
+        [$catalog, $order, $allocation] = $this->procurementFixture();
+        DB::table('supplier_allocations')->where('id', $allocation)->update([
+            'pricing_method' => 'NEGOTIATED', 'negotiated_unit_cost' => '35.00', 'negotiation_note' => 'Volume price',
+        ]);
+        $supplier = DB::table('users')->insertGetId([
+            'email' => 'price-supplier-'.$catalog['token'].'@example.invalid',
+            'password_hash' => password_hash(Str::random(32), PASSWORD_DEFAULT),
+            'role' => 'SUPPLIER', 'supplier_id' => $catalog['supplier_id'], 'is_active' => true,
+        ], 'user_id');
+        DB::table('retail_prices')->insert([
+            'variant_id' => $catalog['variant_id'], 'unit_price' => 60, 'effective_from' => now()->subDay(), 'set_by' => $catalog['owner_id'],
+        ]);
+        app(\App\Services\SupplierOfferPricing::class)->save($catalog['supplier_id'], $catalog['variant_id'], '40.01', $supplier);
+        app(\App\Services\SupplierOfferPricing::class)->save($catalog['supplier_id'], $catalog['variant_id'], '40.00', $supplier);
+        $results = $this->runCompetingRequests('suppliers', 'supplier_id', $catalog['supplier_id'], [
+            'confirm' => ['action' => 'allocation-confirm', 'owner_id' => $catalog['owner_id'], 'reference' => $order['reference'], 'input' => []],
+            'price' => ['action' => 'supplier-price', 'user_id' => $supplier, 'input' => ['variant_id' => $catalog['variant_id'], 'unit_cost' => '45.00']],
+        ]);
+
+        $this->assertSame('success', $results['price']['status']);
+        $this->assertEquals([40.01, 40, 45], DB::table('supplier_offer_prices')->where('offer_id', $catalog['offer_id'])
+            ->orderBy('effective_from')->pluck('unit_cost')->all());
+        $this->assertEquals(45, DB::table('supplier_offers')->where('offer_id', $catalog['offer_id'])->value('unit_cost'));
+        $purchase = DB::table('purchase_lines')->where('order_line_id', $order['order_line_id'])->first();
+        if ($results['confirm']['status'] === 'success') {
+            $this->assertEquals(35, $purchase->agreed_unit_cost);
+        } else {
+            $this->assertSame('validation', $results['confirm']['status']);
+            $this->assertArrayHasKey('allocation', $results['confirm']['errors']);
+            $this->assertNull($purchase);
+        }
+    }
+
+    private function procurementFixture(): array
+    {
+        if (! Schema::hasTable('supplier_allocations')) {
+            if (! Schema::hasColumn('customer_orders', 'order_type')) {
+                Schema::table('customer_orders', function ($table): void {
+                    $table->string('order_type')->default('STANDARD');
+                    $table->date('requested_fulfilment_date')->nullable();
+                });
+            }
+            (require database_path('migrations/2026_12_11_000001_create_supplier_allocations.php'))->up();
+        }
+        if (! Schema::hasTable('supplier_offer_prices')) {
+            (require database_path('migrations/2026_12_11_000002_add_procurement_price_history.php'))->up();
+        }
+        $catalog = $this->catalogFixture();
+        $order = $this->orderFixture($catalog, 7, 'SUBMITTED', $catalog['outlet_id']);
+        DB::table('customer_orders')->where('order_id', $order['order_id'])->update([
+            'order_type' => 'EVENT', 'requested_fulfilment_date' => now('Asia/Colombo')->addDays(3)->toDateString(),
+        ]);
+        $id = DB::table('supplier_allocations')->insertGetId([
+            'order_line_id' => $order['order_line_id'], 'offer_id' => $catalog['offer_id'],
+            'quantity' => 7, 'reviewed_cost_minor' => 4000, 'changed_by' => $catalog['owner_id'],
+            'required_on' => now('Asia/Colombo')->addDay()->toDateString(),
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        return [$catalog, $order, $id];
+    }
+
+    private function raceProcurement(array $catalog, array $order, string $first, string $second,
+        array $firstInput = [], array $secondInput = [], ?int $firstUser = null): array
+    {
+        $common = ['reference' => $order['reference'], 'owner_id' => $catalog['owner_id']];
+        return $this->runCompetingRequests('customer_orders', 'order_id', $order['order_id'], [
+            'first' => $common + ['action' => $first, 'input' => $firstInput, 'user_id' => $firstUser],
+            'second' => $common + ['action' => $second, 'input' => $secondInput],
+        ]);
+    }
+
     private function assertSafeInnoDbTestDatabase(): void
     {
         $connection = DB::connection();
@@ -507,6 +675,8 @@ class InventoryConcurrencyTest extends TestCase
             $contentionTables = match ($lockTable) {
                 'stock_batches' => ['outlets', 'stock_batches'],
                 'purchase_lines' => ['purchase_lines'],
+                'outlets' => ['outlets'],
+                'suppliers' => ['suppliers'],
                 'customer_orders' => ['customer_orders'],
                 'dining_tables' => ['dining_tables'],
                 default => throw new RuntimeException('Unsupported contention lock table.'),

@@ -10,24 +10,23 @@
                 <div>
                     <h2>{{ $order->customer_name }}</h2>
                     <p>{{ $order->customer_phone }} · {{ substr($order->submitted_at, 0, 19) }}</p>
-                    <p>{{ ucfirst(strtolower($order->order_type ?? 'STANDARD')) }} order</p>
-                    @if (! \App\Support\OnlineOrderType::usesOutletStock($order) && in_array($order->status, ['SUBMITTED', 'SOURCING'], true))
-                        <p>Supplier allocation is required before this order can be fulfilled.</p>
-                    @endif
-                    @if ($order->fulfilling_outlet_id !== null)
-                        <p>Outlet: {{ $order->fulfilling_outlet_name ?? '#'.$order->fulfilling_outlet_id }}</p>
-                    @endif
                 </div>
                 <x-internal.order-status :status="$order->status" />
             </div>
 
             <section aria-label="Fulfilment information">
                 <h3>Fulfilment information</h3>
-                @include('shared.order-fulfilment', ['order' => $order])
+                @include('shared.order-fulfilment', ['order' => $order, 'includeOrderType' => true])
             </section>
 
             @if ($canManage)
                 <div class="portal-form__actions portal-order-actions">
+                    @if (! \App\Support\OnlineOrderType::usesOutletStock($order))
+                        <a class="portal-button" href="{{ route('owner.allocations.show', $order->order_reference) }}">Manage supplier allocations</a>
+                        @if (in_array($order->status, ['SUBMITTED', 'SOURCING'], true))
+                            <p>Supplier allocation is required before confirming this order.</p>
+                        @endif
+                    @endif
                     @if ($can_confirm_order)
                         <form class="portal-form__actions" method="POST" action="{{ route('owner.orders.confirm', ['order_reference' => $order->order_reference]) }}">
                             @csrf
@@ -101,7 +100,7 @@
                                 </dl>
                             </div>
 
-                            @if ($canManage)
+                            @if ($canManage && \App\Support\OnlineOrderType::usesOutletStock($order))
                                 <div class="portal-order-source">
                                     @if ($line->recorded_purchases->isNotEmpty())
                                         <ul class="portal-order-offers">

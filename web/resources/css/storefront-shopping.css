@@ -1042,3 +1042,29 @@
         transform: none;
     }
 }
+
+.confirmation-order {
+    display: grid;
+    gap: 1rem;
+    max-width: 58rem;
+    margin-inline: auto;
+}
+
+.confirmation-section {
+    padding: clamp(1rem, 3vw, 1.65rem);
+    border: 1px solid #d7cbbc;
+    background: #fbf8f2;
+}
+
+.confirmation-section h2, .confirmation-section h3 { margin: 0 0 .65rem; }
+.confirmation-section .order-fulfilment-info {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: 0;
+}
+
+.confirmation-items { list-style: none; padding: 0; margin: 0; }
+.confirmation-items li { padding-block: .8rem; border-block-start: 1px solid #d7cbbc; }
+
+@media (max-width: 600px) {
+    .confirmation-section .order-fulfilment-info { grid-template-columns: minmax(0, 1fr); }
+}

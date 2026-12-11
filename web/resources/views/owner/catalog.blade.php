@@ -106,6 +106,7 @@
                                     </td>
                                     @if ($canManage)
                                         <td>
+                                            <a class="portal-link" href="{{ route('owner.price-history', ['variant_id' => $variant->variant_id, 'category' => 'retail']) }}">Price history</a>
                                             <form method="POST"
                                                   action="{{ route('owner.catalog.variants.price.store', ['variant_id' => $variant->variant_id]) }}">
                                                 @csrf

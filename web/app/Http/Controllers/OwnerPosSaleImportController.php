@@ -94,7 +94,6 @@ class OwnerPosSaleImportController extends Controller
                         'website_order_reference' => 'Select an existing confirmed website order.',
                     ]);
                 }
-                OnlineOrderType::requireOutletStock($websiteOrder, 'website_order_reference');
 
                 $websiteOrderLines = DB::table('customer_order_lines')
                     ->where('order_id', $websiteOrder->order_id)
@@ -167,6 +166,10 @@ class OwnerPosSaleImportController extends Controller
                         'website_order_reference' => 'The confirmed website order has no lines to fulfill.',
                     ]);
                 }
+            }
+
+            if ($websiteOrder !== null && ! OnlineOrderType::usesOutletStock($websiteOrder)) {
+                app(\App\Services\SupplierProcurement::class)->ready($websiteOrder, $websiteOrderLines);
             }
 
             $posItemCodes = collect($lines)->pluck('pos_item_code')->unique()->values();

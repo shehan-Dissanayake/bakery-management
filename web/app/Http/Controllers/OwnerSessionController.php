@@ -329,7 +329,7 @@ class OwnerSessionController extends Controller
 
             abort_if($purchaseLine === null, 404);
 
-            $this->receivePurchaseLineStock(
+            app(\App\Services\PurchaseReceiving::class)->receive(
                 $purchaseLine,
                 null,
                 $data['expiry_date'],
@@ -529,7 +529,7 @@ class OwnerSessionController extends Controller
             'formatted_order_total' => $this->formatMinorUnits($totalMinorUnits),
             'can_record_purchases' => OnlineOrderType::usesOutletStock($order) && in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
             'can_confirm_order' => OnlineOrderType::usesOutletStock($order) && in_array($order->status, ['SUBMITTED', 'SOURCING'], true),
-            'can_fulfill_order' => OnlineOrderType::usesOutletStock($order) && $order->status === 'CONFIRMED',
+            'can_fulfill_order' => $order->status === 'CONFIRMED',
             'can_cancel_order' => in_array($order->status, ['SUBMITTED', 'SOURCING', 'CONFIRMED'], true),
         ]);
     }
@@ -551,12 +551,16 @@ class OwnerSessionController extends Controller
                 ->first();
 
             abort_if($order === null, 404);
-            OnlineOrderType::requireOutletStock($order);
 
-            if (! in_array($order->status, ['SUBMITTED', 'SOURCING'], true)) {
+            $alreadyConfirmedProcurement = ! OnlineOrderType::usesOutletStock($order) && $order->status === 'CONFIRMED';
+            if (! in_array($order->status, ['SUBMITTED', 'SOURCING'], true) && ! $alreadyConfirmedProcurement) {
                 throw ValidationException::withMessages([
                     'order' => 'Only submitted or sourcing orders can be confirmed.',
                 ]);
+            }
+
+            if (! OnlineOrderType::usesOutletStock($order) && $order->fulfilling_outlet_id === null) {
+                throw ValidationException::withMessages(['order' => 'Schedule a fulfilling outlet before confirming supplier allocations.']);
             }
 
             $lines = DB::table('customer_order_lines')
@@ -619,6 +623,12 @@ class OwnerSessionController extends Controller
                 throw ValidationException::withMessages([
                     'outlet_id' => 'Select an active fulfilling outlet.',
                 ]);
+            }
+
+            if (! OnlineOrderType::usesOutletStock($order)) {
+                app(\App\Services\SupplierProcurement::class)->ready($order, $lines);
+                DB::table('customer_orders')->where('order_id', $order->order_id)->update(['status' => 'CONFIRMED']);
+                return;
             }
 
             $orderLineIds = $lines->pluck('order_line_id')
@@ -733,7 +743,7 @@ class OwnerSessionController extends Controller
                 ->first();
 
             abort_if($order === null, 404);
-            OnlineOrderType::requireOutletStock($order, 'fulfillment');
+
 
             if ($order->status !== 'CONFIRMED') {
                 throw ValidationException::withMessages([
@@ -766,6 +776,10 @@ class OwnerSessionController extends Controller
                 throw ValidationException::withMessages([
                     'fulfillment' => 'The confirmed order has no lines to fulfill.',
                 ]);
+            }
+
+            if (! OnlineOrderType::usesOutletStock($order)) {
+                app(\App\Services\SupplierProcurement::class)->ready($order, $lines);
             }
 
             $lineIds = $lines->pluck('order_line_id');
@@ -930,14 +944,11 @@ class OwnerSessionController extends Controller
 
         abort_unless($owner->role === 'BUSINESS_OWNER' && $owner->is_active, 403);
 
-        $cancelled = DB::transaction(function () use ($order_reference): bool {
+        $cancelled = DB::transaction(function () use ($order_reference, $owner): bool {
             $order = DB::table('customer_orders')
                 ->where('order_reference', $order_reference)
                 ->lockForUpdate()
-                ->first([
-                    'order_id',
-                    'status',
-                ]);
+                ->first();
 
             abort_if($order === null, 404);
 
@@ -955,6 +966,10 @@ class OwnerSessionController extends Controller
                 throw ValidationException::withMessages([
                     'order' => 'Only submitted, sourcing, or confirmed orders can be cancelled.',
                 ]);
+            }
+
+            if (! OnlineOrderType::usesOutletStock($order)) {
+                app(\App\Services\SupplierProcurement::class)->cancel($order, (int) $owner->getAuthIdentifier());
             }
 
             $lines = DB::table('customer_order_lines')
@@ -1040,6 +1055,10 @@ class OwnerSessionController extends Controller
         ]);
 
         DB::transaction(function () use ($data, $order_reference, $purchase_line_id, $owner): void {
+            $order = DB::table('customer_orders')->where('order_reference', $order_reference)->lockForUpdate()->first();
+            abort_if($order === null, 404);
+            OnlineOrderType::requireOutletStock($order);
+
             $purchaseLine = DB::table('purchase_lines as pl')
                 ->join('customer_order_lines as ol', 'ol.order_line_id', '=', 'pl.order_line_id')
                 ->join('customer_orders as o', 'o.order_id', '=', 'ol.order_id')
@@ -1054,7 +1073,7 @@ class OwnerSessionController extends Controller
 
             abort_if($purchaseLine === null, 404);
 
-            $this->receivePurchaseLineStock(
+            app(\App\Services\PurchaseReceiving::class)->receive(
                 $purchaseLine,
                 (int) $data['outlet_id'],
                 $data['expiry_date'],
@@ -1065,86 +1084,6 @@ class OwnerSessionController extends Controller
         return redirect()
             ->route('owner.orders.show', ['order_reference' => $order_reference])
             ->with('status', 'Supplier stock received.');
-    }
-
-    private function receivePurchaseLineStock(
-        object $purchaseLine,
-        ?int $requestedOutletId,
-        string $expiryDate,
-        int $ownerId,
-    ): void {
-        $purchase = DB::table('purchases')
-            ->where('purchase_id', $purchaseLine->purchase_id)
-            ->lockForUpdate()
-            ->first(['purchase_id', 'receiving_outlet_id']);
-
-        abort_if($purchase === null, 404);
-
-        $outletId = $requestedOutletId
-            ?? ($purchase->receiving_outlet_id === null ? null : (int) $purchase->receiving_outlet_id);
-
-        if ($outletId === null) {
-            throw ValidationException::withMessages([
-                'outlet_id' => 'This purchase must be assigned to an outlet before receiving stock.',
-            ]);
-        }
-
-        $outlet = DB::table('outlets')
-            ->where('outlet_id', $outletId)
-            ->where('is_active', true)
-            ->lockForUpdate()
-            ->first(['outlet_id']);
-
-        if ($outlet === null) {
-            throw ValidationException::withMessages([
-                'outlet_id' => 'Select an active receiving outlet.',
-            ]);
-        }
-
-        if (
-            $purchase->receiving_outlet_id !== null
-            && (int) $purchase->receiving_outlet_id !== (int) $outlet->outlet_id
-        ) {
-            throw ValidationException::withMessages([
-                'outlet_id' => 'This purchase is assigned to a different receiving outlet.',
-            ]);
-        }
-
-        $existingBatch = DB::table('stock_batches')
-            ->where('purchase_line_id', $purchaseLine->purchase_line_id)
-            ->lockForUpdate()
-            ->first(['batch_id']);
-
-        if ($existingBatch !== null) {
-            throw ValidationException::withMessages([
-                'receipt' => 'Stock has already been received for this purchase line.',
-            ]);
-        }
-
-        if ($purchase->receiving_outlet_id === null) {
-            DB::table('purchases')
-                ->where('purchase_id', $purchase->purchase_id)
-                ->update(['receiving_outlet_id' => $outlet->outlet_id]);
-        }
-
-        $quantity = (int) $purchaseLine->quantity_ordered;
-        $batchId = DB::table('stock_batches')->insertGetId([
-            'purchase_line_id' => $purchaseLine->purchase_line_id,
-            'quantity_received' => $quantity,
-            'quantity_remaining' => $quantity,
-            'expiry_date' => $expiryDate,
-            'received_at' => now(),
-        ], 'batch_id');
-
-        DB::table('stock_movements')->insert([
-            'batch_id' => $batchId,
-            'movement_type' => 'RECEIPT',
-            'quantity_change' => $quantity,
-            'occurred_at' => now(),
-            'performed_by' => $ownerId,
-            'sale_line_id' => null,
-            'reservation_id' => null,
-        ]);
     }
 
     public function recordPurchase(Request $request, string $order_reference, int $order_line_id): RedirectResponse

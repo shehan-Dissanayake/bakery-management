@@ -55,6 +55,7 @@ class SupplierOfferController extends Controller
 
         $purchases = DB::table('purchases as pu')
             ->join('purchase_lines as pl', 'pl.purchase_id', '=', 'pu.purchase_id')
+            ->leftJoin('supplier_allocations as a', 'a.purchase_line_id', '=', 'pl.purchase_line_id')
             ->join('supplier_offers as so', 'so.offer_id', '=', 'pl.offer_id')
             ->join('product_variants as v', 'v.variant_id', '=', 'so.variant_id')
             ->join('products as p', 'p.product_id', '=', 'v.product_id')
@@ -63,7 +64,7 @@ class SupplierOfferController extends Controller
             ->where('so.supplier_id', $supplier->supplier_id)
             ->select([
                 'pu.purchase_id', 'pu.purchased_at', 'o.outlet_name', 'p.name as product_name',
-                'v.weight_grams', 'pl.quantity_ordered', 'pl.agreed_unit_cost',
+                'v.weight_grams', 'pl.quantity_ordered', 'pl.agreed_unit_cost', 'a.status as allocation_status', 'a.pricing_method',
             ])
             ->selectSub(
                 DB::table('stock_batches')
@@ -98,16 +99,8 @@ class SupplierOfferController extends Controller
             ]);
         }
 
-        DB::table('supplier_offers')->upsert(
-            [[
-                'supplier_id' => $supplier->supplier_id,
-                'variant_id' => $variantId,
-                'unit_cost' => $this->normalizeUnitCost((string) $data['unit_cost']),
-                'is_active' => true,
-                'updated_at' => now(),
-            ]],
-            ['supplier_id', 'variant_id'],
-            ['unit_cost', 'is_active', 'updated_at'],
+        app(\App\Services\SupplierOfferPricing::class)->save(
+            (int) $supplier->supplier_id, $variantId, (string) $data['unit_cost'], (int) $request->user()->getAuthIdentifier(),
         );
 
         return redirect()
@@ -128,13 +121,5 @@ class SupplierOfferController extends Controller
         abort_unless($supplier !== null, 403);
 
         return $supplier;
-    }
-
-    private function normalizeUnitCost(string $unitCost): string
-    {
-        [$whole, $fraction] = array_pad(explode('.', $unitCost, 2), 2, '');
-        $whole = ltrim($whole, '0');
-
-        return ($whole === '' ? '0' : $whole).'.'.str_pad($fraction, 2, '0');
     }
 }
