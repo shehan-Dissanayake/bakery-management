@@ -58,7 +58,7 @@
                                 <td>{{ isset($order->grand_total_minor) ? 'Rs. '.number_format($order->grand_total_minor / 100, 2) : ($order->order_total === null ? '—' : 'Rs. '.number_format((float) $order->order_total, 2)) }}</td>
                                 <td>
                                     @if ($order->status === 'FULFILLED' && ($order->pos_total ?? $order->order_total) !== null)
-                                        Rs. {{ number_format((float) ($order->pos_total ?? $order->order_total) + ($order->packaging_total_minor ?? 0) / 100, 2) }}
+                                        Rs. {{ number_format((float) ($order->pos_total ?? $order->order_total) + (($order->packaging_total_minor ?? 0) + ($order->delivery_charge_minor ?? 0)) / 100, 2) }}
                                     @else
                                         —
                                     @endif

@@ -215,10 +215,15 @@ class CustomerAccountController extends Controller
             ])
             ->groupBy('order_id');
 
-        $orders->through(function ($order) use ($linesByOrder) {
+        $outletIds = $orders->getCollection()->filter(fn ($order) => isset($order->fulfilment_method))
+            ->pluck('fulfilling_outlet_id')->filter()->unique();
+        $outletNames = $outletIds->isEmpty() ? collect() : DB::table('outlets')->whereIn('outlet_id', $outletIds)->pluck('outlet_name', 'outlet_id');
+
+        $orders->through(function ($order) use ($linesByOrder, $outletNames) {
             $order->number = OrderNumber::fromId($order->order_id);
             $order->items = $linesByOrder->get($order->order_id, collect());
             $order->total = isset($order->grand_total_minor) ? $order->grand_total_minor / 100 : $order->items->sum('line_total');
+            $order->fulfilling_outlet_name = $outletNames->get($order->fulfilling_outlet_id ?? 0);
 
             return $order;
         });

@@ -60,7 +60,7 @@ class CustomerCartCheckoutTest extends TestCase
             ->assertOk()
             ->assertSee($order->order_reference)
             ->assertSee('has not confirmed it yet')
-            ->assertDontSee('Rs. 360.00');
+            ->assertSee('Grand total Rs. 360.00');
         $this->get(route('catalog.cart'))->assertSee('Your cart is waiting for something warm.');
     }
 
@@ -418,6 +418,154 @@ class CustomerCartCheckoutTest extends TestCase
         $this->assertDatabaseHas('customer_orders', ['order_type' => 'BULK', 'packaging_total_minor' => 0, 'grand_total_minor' => 5000]);
     }
 
+    public function test_pickup_requires_a_current_date_and_active_outlet_and_is_free(): void
+    {
+        $this->createSchema();
+        $variant = $this->createVariant('Bun', '60', 'PICKUP-60', '60.00');
+        $this->signInAsCustomer();
+        $this->withSession(['customer_cart' => [$variant => 50]]);
+        $url = route('catalog.checkout');
+        $post = route('catalog.checkout.store');
+        $payload = $this->checkoutPayload($this->get($url)->assertOk()->viewData());
+        $this->from($url)->post($post, array_replace($payload, ['requested_fulfilment_date' => '']))->assertSessionHasErrors('requested_fulfilment_date');
+        $this->post($post, array_replace($payload, ['requested_fulfilment_date' => now('Asia/Colombo')->subDay()->toDateString()]))
+            ->assertSessionHasErrors('requested_fulfilment_date');
+        $this->post($post, array_replace($payload, ['outlet_id' => 2]))->assertSessionHas('packaging_notice');
+        $this->assertDatabaseCount('customer_orders', 0);
+        $this->post($post, $payload + ['delivery_charge_minor' => 999])->assertRedirect(route('catalog.confirmation'));
+        $this->assertDatabaseHas('customer_orders', [
+            'fulfilment_method' => 'PICKUP', 'fulfilling_outlet_id' => 1,
+            'delivery_address' => null, 'delivery_charge_minor' => 0, 'grand_total_minor' => 300000,
+        ]);
+        $this->get(route('catalog.confirmation'))->assertOk()->assertSee('Outlet pickup')->assertSee('Market Square');
+    }
+
+    public function test_delivery_uses_one_server_priced_charge_and_requires_review_when_the_price_changes(): void
+    {
+        $this->createSchema();
+        $small = $this->createVariant('Plain Bun', '60', 'DELIVERY-60', '60.00');
+        $large = $this->createVariant('Classic White Bun', '80', 'DELIVERY-80', '100.00');
+        $standard = $this->deliveryMethod('Standard delivery', 50000, [$small, $large]);
+        $cold = $this->deliveryMethod('Temperature-controlled delivery', 150000, [$small, $large]);
+        $this->actingAs((new User)->forceFill(['role' => 'BUSINESS_OWNER', 'is_active' => true]));
+        foreach ([['Individual box', 'INDIVIDUAL', '20.00', 1, $small], ['Bulk box', 'BULK', '150.00', 25, $large]] as [$name, $kind, $price, $capacity, $variant]) {
+            $this->post(route('owner.packaging.store'), compact('name', 'kind', 'price', 'capacity') + ['is_active' => true, 'variants' => [$variant]])->assertRedirect();
+        }
+        $this->signInAsCustomer();
+        $this->withSession(['customer_cart' => [$small => 50, $large => 70]]);
+        $url = route('catalog.checkout');
+        $post = route('catalog.checkout.store');
+        $page = $this->get($url)->assertOk();
+        $methods = $page->viewData('deliveryMethods')->keyBy('id');
+        $this->assertSame([$standard, $cold], $methods->keys()->all());
+        $options = $page->viewData('packagingOptions');
+        $payload = array_replace($this->checkoutPayload($page->viewData()), [
+            'fulfilment_method' => 'DELIVERY', 'order_type' => 'BULK',
+            'packaging' => [$small => $options[$small][1]['token'], $large => $options[$large][2]['token']],
+            'delivery_choice' => $standard.'.'.$methods[$standard]->quote,
+        ]);
+        $this->from($url)->post($post, $payload)->assertSessionHasErrors(['address.line1', 'address.city']);
+        $payload['address'] = ['line1' => '12 Bakery Road', 'city' => 'Colombo'];
+        $this->post($post, array_replace($payload, ['delivery_choice' => '']))->assertSessionHasErrors('delivery_method_id');
+        $this->post($post, array_replace($payload, ['requested_fulfilment_date' => '']))->assertSessionHasErrors('requested_fulfilment_date');
+        $this->post($post, array_replace($payload, ['outlet_id' => 2]))->assertSessionHas('packaging_notice');
+        DB::table('delivery_methods')->where('id', $standard)->update(['price_minor' => 55000]);
+        $this->post($post, $payload)->assertRedirect($url)->assertSessionHas('packaging_notice');
+        $this->assertDatabaseCount('customer_orders', 0);
+        DB::table('delivery_methods')->where('id', $standard)->update(['price_minor' => 50000]);
+        $this->post($post, $payload + ['delivery_charge_minor' => 1, 'grand_total_minor' => 1])->assertRedirect(route('catalog.confirmation'));
+        $this->assertDatabaseHas('customer_orders', [
+            'fulfilment_method' => 'DELIVERY', 'order_type' => 'BULK', 'delivery_method_name' => 'Standard delivery',
+            'product_subtotal_minor' => 1000000, 'packaging_total_minor' => 145000,
+            'delivery_charge_minor' => 50000, 'grand_total_minor' => 1195000,
+        ]);
+        DB::table('delivery_methods')->where('id', $standard)->update(['price_minor' => 70000, 'name' => 'Renamed delivery', 'is_active' => false]);
+        $this->post($post, $payload)->assertRedirect(route('catalog.confirmation'));
+        $this->get(route('customer.orders'))->assertOk()->assertSee('Standard delivery')->assertSee('12 Bakery Road')
+            ->assertSee('11,950.00')->assertDontSee('Renamed delivery');
+        $this->assertDatabaseCount('customer_orders', 1);
+        foreach (['PICKUP' => 1145000, 'DELIVERY' => 1295000] as $method => $total) {
+            $this->withSession(['customer_cart' => [$small => 50, $large => 70]]);
+            $fresh = $this->get($url)->assertOk();
+            $newPayload = array_replace($this->checkoutPayload($fresh->viewData()), [
+                'fulfilment_method' => $method, 'order_type' => 'EVENT', 'packaging' => $payload['packaging'],
+            ]);
+            if ($method === 'DELIVERY') {
+                $newPayload['address'] = $payload['address'];
+                $newPayload['delivery_choice'] = $cold.'.'.$fresh->viewData('deliveryMethods')->firstWhere('id', $cold)->quote;
+            }
+            $this->post($post, $newPayload)->assertRedirect(route('catalog.confirmation'));
+            $this->assertDatabaseHas('customer_orders', [
+                'order_type' => 'EVENT', 'fulfilment_method' => $method, 'grand_total_minor' => $total,
+            ]);
+        }
+    }
+
+    public function test_delivery_requires_compatibility_for_every_cart_variant(): void
+    {
+        $this->createSchema();
+        $bun = $this->createVariant('Bun', '60', 'TEST-BUN', '60.00');
+        $cake = $this->createVariant('Test cake', '500', 'TEST-CAKE', '100.00');
+        $standard = $this->deliveryMethod('Standard delivery', 50000, [$bun]);
+        $cold = $this->deliveryMethod('Cold delivery', 150000, [$bun, $cake]);
+        $this->signInAsCustomer();
+        $this->withSession(['customer_cart' => [$bun => 1, $cake => 1]]);
+        $url = route('catalog.checkout');
+        $post = route('catalog.checkout.store');
+        $page = $this->get($url)->assertOk();
+        $this->assertSame([$cold], $page->viewData('deliveryMethods')->pluck('id')->all());
+        $payload = $this->checkoutPayload($page->viewData());
+        $delivery = array_replace($payload, [
+            'fulfilment_method' => 'DELIVERY', 'address' => ['line1' => '12 Bakery Road', 'city' => 'Colombo'],
+            'delivery_choice' => $standard.'.'.str_repeat('a', 64),
+        ]);
+        $this->post($post, $delivery)->assertSessionHas('packaging_notice');
+        DB::table('delivery_methods')->where('id', $cold)->update(['is_active' => false]);
+        $this->post($post, array_replace($delivery, [
+            'delivery_choice' => $cold.'.'.$page->viewData('deliveryMethods')->first()->quote,
+        ]))->assertSessionHas('packaging_notice');
+        $this->get($url)->assertOk()->assertSee('No delivery method is available for every item');
+        $this->assertDatabaseCount('customer_orders', 0);
+        $this->post($post, $payload)->assertRedirect(route('catalog.confirmation'));
+    }
+
+    public function test_only_owners_can_manage_delivery_settings(): void
+    {
+        $this->createSchema();
+        $variant = $this->createVariant('Bun', '60', 'TEST-BUN', '60.00');
+        $this->signInAsCustomer();
+        $url = route('owner.delivery');
+        $post = route('owner.delivery.store');
+        $data = ['name' => 'Example', 'price' => '500.00', 'is_active' => false, 'variants' => [$variant]];
+        $this->get($url)->assertForbidden();
+        $this->post($post, $data)->assertForbidden();
+        foreach (['OUTLET_STAFF', 'SUPPLIER'] as $role) {
+            $this->actingAs((new User)->forceFill(['role' => $role, 'is_active' => true]));
+            $this->get($url)->assertForbidden();
+            $this->post($post, $data)->assertForbidden();
+        }
+        $this->actingAs((new User)->forceFill(['role' => 'BUSINESS_OWNER', 'is_active' => true]));
+        $this->get($url)->assertOk()->assertSee('Search by name, weight, or SKU');
+        $this->post($post, $data)->assertRedirect();
+        $this->assertDatabaseHas('delivery_methods', ['name' => 'Example', 'price_minor' => 50000, 'is_active' => false]);
+        $id = DB::table('delivery_methods')->where('name', 'Example')->value('id');
+        $this->patch(route('owner.delivery.update', $id), array_replace($data, [
+            'description' => 'Eligible for this variant', 'price' => '1500.00', 'is_active' => true,
+        ]))->assertRedirect();
+        $this->assertDatabaseHas('delivery_methods', ['id' => $id, 'price_minor' => 150000, 'is_active' => true]);
+        $this->assertDatabaseHas('delivery_method_variants', ['delivery_method_id' => $id, 'variant_id' => $variant]);
+    }
+
+    private function deliveryMethod(string $name, int $price, array $variants): int
+    {
+        $id = DB::table('delivery_methods')->insertGetId(['name' => $name, 'price_minor' => $price, 'is_active' => true]);
+        DB::table('delivery_method_variants')->insert(array_map(fn ($variant) => [
+            'delivery_method_id' => $id, 'variant_id' => $variant,
+        ], $variants));
+
+        return $id;
+    }
+
     private function checkoutPayload(array $viewData, ?string $submissionKey = null): array
     {
         $checkoutLines = [];
@@ -428,6 +576,9 @@ class CustomerCartCheckoutTest extends TestCase
 
         return [
             'order_type' => 'STANDARD',
+            'fulfilment_method' => 'PICKUP',
+            'outlet_id' => 1,
+            'requested_fulfilment_date' => now('Asia/Colombo')->toDateString(),
             'packaging' => array_map(fn ($options) => $options[0]['token'], app(\App\Services\CheckoutPackaging::class)->options(array_keys($checkoutLines))),
             'customer_name' => 'Local Customer',
             'customer_phone' => '+15551234567',
@@ -462,6 +613,15 @@ class CustomerCartCheckoutTest extends TestCase
 
     private function createSchema(): void
     {
+        Schema::create('outlets', function (Blueprint $table): void {
+            $table->id('outlet_id');
+            $table->string('outlet_name');
+            $table->boolean('is_active');
+        });
+        DB::table('outlets')->insert([
+            ['outlet_id' => 1, 'outlet_name' => 'Market Square', 'is_active' => true],
+            ['outlet_id' => 2, 'outlet_name' => 'Closed Outlet', 'is_active' => false],
+        ]);
         Schema::create('users', function (Blueprint $table) {
             $table->bigIncrements('user_id');
             $table->string('email', 254)->unique();
@@ -524,6 +684,7 @@ class CustomerCartCheckoutTest extends TestCase
         $migration = require base_path('database/migrations/2026_12_08_000000_add_customer_profiles_and_links.php');
         $migration->up();
         (require database_path('migrations/2026_12_10_000000_add_order_types_and_packaging.php'))->up();
+        (require database_path('migrations/2026_12_11_000000_add_order_fulfilment.php'))->up();
     }
 
     private function signInAsCustomer(): void

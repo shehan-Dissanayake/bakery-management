@@ -45,6 +45,11 @@ if (packagingCheckout) {
     const packagingTotal = document.querySelector('[data-packaging-total]');
     const productSubtotal = document.querySelector('[data-product-subtotal]');
     const grandTotal = document.querySelector('[data-order-grand-total]');
+    const deliveryCharge = document.querySelector('[data-summary-delivery]');
+    const fulfilmentSummary = document.querySelector('[data-summary-fulfilment]');
+    const deliveryFields = packagingCheckout.querySelector('[data-delivery-fields]');
+    const outlet = packagingCheckout.elements.outlet_id;
+    const requestedDate = packagingCheckout.elements.requested_fulfilment_date;
     const applyPackaging = packagingCheckout.querySelector('[data-apply-packaging]');
     const format = new Intl.NumberFormat('en-LK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const money = (minor) => 'Rs. ' + format.format(minor / 100);
@@ -78,12 +83,35 @@ if (packagingCheckout) {
         packagingCheckout.elements.packaging_preview.value = tokens.join('|');
         productSubtotal.textContent = money(products);
         packagingTotal.textContent = money(charges);
-        grandTotal.textContent = money(products + charges);
+        const fulfilment = packagingCheckout.querySelector('[name="fulfilment_method"]:checked')?.value;
+        const isDelivery = fulfilment === 'DELIVERY';
+        if (deliveryFields) {
+            deliveryFields.hidden = !isDelivery;
+            deliveryFields.disabled = !isDelivery;
+            for (const field of deliveryFields.querySelectorAll('[data-delivery-required]')) {
+                field.required = isDelivery;
+            }
+        }
+        const delivery = isDelivery ? packagingCheckout.querySelector('[name="delivery_choice"]:checked') : null;
+        const deliveryPreview = packagingCheckout.elements.delivery_preview;
+        if (deliveryPreview) deliveryPreview.value = delivery?.value ?? '';
+        const fee = Number(delivery?.dataset.deliveryPrice ?? 0);
+        deliveryCharge.textContent = isDelivery && !delivery ? 'Choose a delivery method' : money(fee);
+        const fulfilmentParts = [
+            isDelivery ? 'Delivery' : 'Outlet pickup',
+            outlet.value ? outlet.selectedOptions[0].textContent.trim() : '',
+            requestedDate.value,
+            delivery?.dataset.deliveryName,
+        ];
+        fulfilmentSummary.textContent = fulfilment ? fulfilmentParts.filter(Boolean).join(' · ') : 'Choose pickup or delivery';
+        packagingCheckout.querySelector('[data-outlet-label]').textContent = isDelivery ? 'Dispatch outlet' : 'Pickup outlet';
+        grandTotal.textContent = money(products + charges + fee);
         const type = packagingCheckout.querySelector('[name="order_type"]:checked');
         document.querySelector('[data-summary-type]').textContent = type
             ? type.value[0] + type.value.slice(1).toLowerCase() + ' order'
             : 'Choose an order type';
     }
+
 
     applyPackaging.querySelector('select').addEventListener('change', (event) => {
         const id = event.target.value;
