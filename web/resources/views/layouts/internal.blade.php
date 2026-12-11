@@ -45,6 +45,8 @@
                        href="{{ route('owner.catalog') }}" @if (request()->routeIs('owner.catalog*')) aria-current="page" @endif>
                         Catalog
                     </a>
+                    <a @class(['portal-nav__link', 'is-active' => request()->routeIs('owner.packaging*')])
+                       href="{{ route('owner.packaging') }}" @if (request()->routeIs('owner.packaging')) aria-current="page" @endif>Packaging</a>
                     <a @class(['portal-nav__link', 'is-active' => request()->routeIs('owner.inventory*', 'owner.replenishment*')])
                        href="{{ route('owner.inventory') }}" @if (request()->routeIs('owner.inventory')) aria-current="page" @endif>
                         Inventory
@@ -74,6 +76,7 @@
                         <a href="{{ route('owner.users') }}">Staff &amp; suppliers</a>
                         <a href="{{ route('owner.customers') }}">Customers</a>
                         <a href="{{ route('owner.catalog') }}">Catalog</a>
+                        <a href="{{ route('owner.packaging') }}">Packaging</a>
                         <a href="{{ route('owner.inventory') }}">Inventory</a>
                         <a href="{{ route('owner.outlets') }}">Outlets</a>
                         <a href="{{ route('owner.dining-tables') }}">Dining tables</a>

@@ -201,11 +201,7 @@ class CustomerAccountController extends Controller
             ->where('customer_profile_id', $profile->customer_profile_id)
             ->orderByDesc('submitted_at')
             ->orderByDesc('order_id')
-            ->paginate(10, [
-                'order_id',
-                'status',
-                'submitted_at',
-            ]);
+            ->paginate(10);
 
         $linesByOrder = DB::table('customer_order_lines as line')
             ->leftJoin('product_variants as variant', 'variant.variant_id', '=', 'line.variant_id')
@@ -213,7 +209,7 @@ class CustomerAccountController extends Controller
             ->whereIn('line.order_id', $orders->getCollection()->pluck('order_id'))
             ->orderBy('line.order_line_id')
             ->get([
-                'line.order_id', 'line.quantity_ordered', 'line.selling_unit_price',
+                'line.*',
                 'variant.weight_grams', 'product.name as product_name',
                 DB::raw('line.quantity_ordered * line.selling_unit_price AS line_total'),
             ])
@@ -222,7 +218,7 @@ class CustomerAccountController extends Controller
         $orders->through(function ($order) use ($linesByOrder) {
             $order->number = OrderNumber::fromId($order->order_id);
             $order->items = $linesByOrder->get($order->order_id, collect());
-            $order->total = $order->items->sum('line_total');
+            $order->total = isset($order->grand_total_minor) ? $order->grand_total_minor / 100 : $order->items->sum('line_total');
 
             return $order;
         });

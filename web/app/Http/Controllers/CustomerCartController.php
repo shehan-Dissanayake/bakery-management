@@ -3,13 +3,16 @@
 namespace App\Http\Controllers;
 
 use App\Queries\CurrentCatalogVariants;
+use App\Services\CheckoutPackaging;
 use App\Support\AccountAccess;
+use App\Support\OnlineOrderType;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
@@ -67,13 +70,31 @@ class CustomerCartController extends Controller
         return view('storefront.cart', $this->cartViewData());
     }
 
-    public function showCheckout(Request $request): View|RedirectResponse
+    public function showCheckout(Request $request, CheckoutPackaging $packaging): View|RedirectResponse
     {
         $profile = $this->authenticatedCustomerProfile($request);
 
+        $cart = $this->cartViewData();
+        $choices = $profile && $cart['allAvailable'] ? $packaging->options(array_column($cart['lines'], 'variant_id')) : [];
+        $selected = [];
+        foreach ($choices as $variant => $options) {
+            $previous = old('packaging.'.$variant);
+            $id = is_string($previous) ? (int) strstr($previous, '.', true) : 0;
+            $selected[$variant] = $options[$id] ?? $options[0];
+        }
+        $units = array_column($cart['lines'], 'quantity', 'variant_id');
+        $packagingTotal = array_sum(array_map(
+            fn ($variant) => $packaging->snapshot($selected[$variant], $units[$variant])['packaging_charge_minor'],
+            array_keys($selected),
+        ));
+
         return view('storefront.checkout', [
-            ...$this->cartViewData(),
+            ...$cart,
             'customerProfile' => $profile,
+            'packagingOptions' => $choices,
+            'selectedPackaging' => $selected,
+            'packagingTotalMinor' => $packagingTotal,
+            'productSubtotalMinor' => $this->cartTotalCents($cart['lines']),
         ]);
     }
 
@@ -162,7 +183,7 @@ class CustomerCartController extends Controller
             ->with('status', 'Item removed from your cart.');
     }
 
-    public function checkout(Request $request): RedirectResponse
+    public function checkout(Request $request, CheckoutPackaging $packaging): RedirectResponse
     {
         $profile = $this->authenticatedCustomerProfile($request);
 
@@ -178,13 +199,23 @@ class CustomerCartController extends Controller
             'review_token' => ['required', 'string', 'regex:/\A[a-f0-9]{64}\z/'],
             'checkout_lines' => ['required', 'array', 'min:1'],
             'checkout_lines.*' => ['required', 'integer', 'min:1', 'max:100'],
+            'order_type' => ['required', Rule::enum(OnlineOrderType::class)],
+            'packaging' => ['required', 'array'],
+            'packaging.*' => ['required', 'string', 'regex:/\A(?:0|[1-9][0-9]{0,17})\.[a-f0-9]{64}\z/'],
+            'intent' => ['nullable', 'in:review,place'],
+            'packaging_preview' => ['required_if:intent,place', 'nullable', 'string', 'max:65535'],
         ]);
         $submittedLines = $this->normalizeSubmittedLines($data['checkout_lines']);
+        $packagingIds = array_map(fn ($token) => (int) strstr($token, '.', true), $data['packaging']);
+        ksort($packagingIds, SORT_NUMERIC);
+        if (array_keys($packagingIds) !== array_keys($submittedLines)) {
+            throw ValidationException::withMessages(['packaging' => 'Choose packaging for each cart item.']);
+        }
 
         $existingOrder = $this->existingOrder($data['submission_key']);
 
         if ($existingOrder !== null) {
-            return $this->returnExistingOrder($existingOrder, $data, $submittedLines, $profile);
+            return $this->returnExistingOrder($existingOrder, $data, $submittedLines, $packagingIds, $profile);
         }
 
         $cart = $this->cartContents();
@@ -192,7 +223,8 @@ class CustomerCartController extends Controller
 
         if (
             $cart === []
-            || $submittedLines !== $cart
+            || array_keys($submittedLines) !== array_keys($cart)
+            || $data['cart_id'] !== session(self::CART_ID_KEY)
             || ! is_array($review)
             || ! isset($review['lines'], $review['token'])
             || ! hash_equals((string) $review['token'], $data['review_token'])
@@ -203,8 +235,17 @@ class CustomerCartController extends Controller
                 ->with('cart_notice', 'Your cart changed. Review it again before checkout.');
         }
 
+        if ($submittedLines !== $cart) {
+            $this->saveCart($submittedLines);
+            $this->invalidateReview();
+
+            return redirect()->route('catalog.checkout')->withInput($request->only('order_type', 'packaging'))
+                ->with('packaging_notice', 'Quantities updated. Review the recalculated order total.')
+                ->with('packaging_reviewed', true);
+        }
+
         try {
-            $result = DB::transaction(function () use ($cart, $review, $data, $profile): array {
+            $result = DB::transaction(function () use ($cart, $review, $data, $profile, $packaging, $packagingIds): array {
                 $variantIds = array_keys($cart);
                 sort($variantIds, SORT_NUMERIC);
 
@@ -236,6 +277,23 @@ class CustomerCartController extends Controller
                     ];
                 }
 
+                $options = $packaging->options($variantIds, lock: true);
+                $snapshots = [];
+                foreach ($cart as $variant => $quantity) {
+                    $option = $options[$variant][$packagingIds[$variant]] ?? null;
+                    if ($option === null || ! hash_equals($option['token'], $data['packaging'][$variant])) {
+                        return ['status' => 'packaging_changed'];
+                    }
+                    $snapshots[$variant] = $packaging->snapshot($option, $quantity);
+                }
+
+                if (($data['intent'] ?? null) === 'review' || (($data['intent'] ?? null) === 'place'
+                    && $data['packaging_preview'] !== implode('|', $data['packaging']))) {
+                    return ['status' => 'packaging_reviewed'];
+                }
+
+                $productSubtotal = $this->cartTotalCents($lines);
+                $packagingTotal = array_sum(array_column($snapshots, 'packaging_charge_minor'));
                 $reference = 'ORD-'.Str::uuid();
                 $orderId = DB::table('customer_orders')->insertGetId([
                     'order_reference' => $reference,
@@ -245,6 +303,10 @@ class CustomerCartController extends Controller
                     'customer_phone' => $profile->phone,
                     'status' => 'SUBMITTED',
                     'submitted_at' => now(),
+                    'order_type' => $data['order_type'],
+                    'product_subtotal_minor' => $productSubtotal,
+                    'packaging_total_minor' => $packagingTotal,
+                    'grand_total_minor' => $productSubtotal + $packagingTotal,
                 ], 'order_id');
 
                 DB::table('customer_order_lines')->insert(array_map(
@@ -253,7 +315,7 @@ class CustomerCartController extends Controller
                         'variant_id' => $line['variant_id'],
                         'quantity_ordered' => $line['quantity'],
                         'selling_unit_price' => $line['unit_price'],
-                    ],
+                    ] + $snapshots[$line['variant_id']],
                     $lines,
                 ));
 
@@ -262,7 +324,7 @@ class CustomerCartController extends Controller
                     'order_reference' => $reference,
                     'order_status' => 'SUBMITTED',
                 ];
-            });
+            }, 3);
         } catch (UniqueConstraintViolationException $exception) {
             $existingOrder = $this->existingOrder($data['submission_key']);
 
@@ -270,7 +332,15 @@ class CustomerCartController extends Controller
                 throw $exception;
             }
 
-            return $this->returnExistingOrder($existingOrder, $data, $submittedLines, $profile);
+            return $this->returnExistingOrder($existingOrder, $data, $submittedLines, $packagingIds, $profile);
+        }
+
+        if (in_array($result['status'], ['packaging_changed', 'packaging_reviewed'], true)) {
+            return redirect()->route('catalog.checkout')->withInput($request->only('order_type', 'packaging'))
+                ->with('packaging_notice', $result['status'] === 'packaging_changed'
+                    ? 'A packaging price, capacity, or option changed. Review the updated selections and total.'
+                    : 'Review the total below before placing your order.')
+                ->with('packaging_reviewed', true);
         }
 
         if ($result['status'] === 'review') {
@@ -479,6 +549,7 @@ class CustomerCartController extends Controller
                 'order_reference',
                 'customer_profile_id',
                 'status',
+                'order_type',
             ]);
     }
 
@@ -486,12 +557,15 @@ class CustomerCartController extends Controller
         object $order,
         array $data,
         array $submittedLines,
+        array $packagingIds,
         object $profile,
     ): RedirectResponse {
-        $existingLines = DB::table('customer_order_lines')
+        $records = DB::table('customer_order_lines')
             ->where('order_id', $order->order_id)
             ->orderBy('variant_id')
-            ->get(['variant_id', 'quantity_ordered'])
+            ->get(['variant_id', 'quantity_ordered', 'packaging_option_id']);
+        $existingPackaging = $records->mapWithKeys(fn ($line) => [(int) $line->variant_id => (int) $line->packaging_option_id])->all();
+        $existingLines = $records
             ->mapWithKeys(fn ($line) => [(int) $line->variant_id => (int) $line->quantity_ordered])
             ->all();
         ksort($existingLines, SORT_NUMERIC);
@@ -499,6 +573,8 @@ class CustomerCartController extends Controller
         if (
             (int) $order->customer_profile_id !== (int) $profile->customer_profile_id
             || $existingLines !== $submittedLines
+            || $order->order_type !== $data['order_type']
+            || $existingPackaging !== $packagingIds
         ) {
             throw ValidationException::withMessages([
                 'submission_key' => 'This checkout key was already used with different details. Start a new checkout.',

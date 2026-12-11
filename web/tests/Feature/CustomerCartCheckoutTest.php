@@ -294,6 +294,130 @@ class CustomerCartCheckoutTest extends TestCase
         $this->assertSame(1, DB::table('customer_orders')->count());
     }
 
+    public function test_packaging_configuration_is_owner_only_and_standard_packaging_is_free(): void
+    {
+        $this->createSchema();
+        $variant = $this->createVariant('Bun', '60', 'BUN-60', '10.00');
+        $url = route('owner.packaging.store');
+        $data = ['name' => 'Paper wrap', 'kind' => 'STANDARD', 'price' => '2.00', 'capacity' => 1, 'is_active' => true, 'variants' => [$variant]];
+        $this->get(route('owner.packaging'))->assertRedirect(route('login'));
+        $this->signInAsCustomer();
+        $this->get(route('owner.packaging'))->assertForbidden();
+        $this->post($url, $data)->assertForbidden();
+        $this->actingAs((new User)->forceFill(['role' => 'BUSINESS_OWNER', 'is_active' => true]));
+        $this->get(route('owner.packaging'))->assertOk()->assertSee('Compatible variants');
+        $this->post($url, $data)->assertSessionHasErrors('price');
+        $this->post($url, array_replace($data, ['price' => '0.00']))->assertRedirect();
+        $this->assertDatabaseHas('packaging_options', ['name' => 'Paper wrap', 'price_minor' => 0]);
+        $id = DB::table('packaging_options')->where('name', 'Paper wrap')->value('id');
+        $this->patch(route('owner.packaging.update', $id), array_replace($data, [
+            'name' => 'Bulk carton', 'kind' => 'BULK', 'price' => '150.00',
+            'capacity' => 25, 'capacities' => [$variant => 20], 'is_active' => false,
+        ]))->assertRedirect();
+        $this->assertDatabaseHas('packaging_options', [
+            'id' => $id, 'name' => 'Bulk carton', 'price_minor' => 15000, 'capacity' => 25, 'is_active' => false,
+        ]);
+        $this->assertDatabaseHas('packaging_variants', ['packaging_option_id' => $id, 'variant_id' => $variant, 'capacity' => 20]);
+    }
+
+    public function test_mixed_packaging_is_repriced_before_submission_and_snapshotted(): void
+    {
+        $this->createSchema();
+        $large = $this->createVariant('Bread', '100', 'BREAD-100', '20.00');
+        $small = $this->createVariant('Bun', '60', 'BUN-60', '10.00');
+        $this->actingAs((new User)->forceFill(['role' => 'BUSINESS_OWNER', 'is_active' => true]));
+        $bulk = ['name' => 'Sharing box', 'kind' => 'BULK', 'price' => '5.50', 'capacity' => 8, 'is_active' => true,
+            'variants' => [$large], 'capacities' => [$large => 3]];
+        $this->post(route('owner.packaging.store'), $bulk)->assertRedirect();
+        $this->post(route('owner.packaging.store'), [
+            'name' => 'Individual box', 'kind' => 'INDIVIDUAL', 'price' => '3.00', 'capacity' => 1, 'is_active' => true,
+            'variants' => [$small],
+        ])->assertRedirect();
+        $this->signInAsCustomer();
+        $this->withSession(['customer_cart' => [$large => 7, $small => 2]]);
+        $page = $this->get(route('catalog.checkout'))->assertOk()->assertSee('Apply to eligible items');
+        $options = $page->viewData('packagingOptions');
+        $this->assertArrayNotHasKey(1, $options[$small]);
+        $payload = $this->checkoutPayload($page->viewData());
+        unset($payload['order_type']);
+        $this->post(route('catalog.checkout.store'), $payload)->assertSessionHasErrors('order_type');
+        $payload['order_type'] = 'EVENT';
+        $payload['packaging'] = [$large => $options[$large][1]['token'], $small => $options[$large][1]['token']];
+        $this->post(route('catalog.checkout.store'), $payload)->assertRedirect(route('catalog.checkout'));
+        $this->assertDatabaseCount('customer_orders', 0);
+
+        $payload['packaging'][$small] = $options[$small][2]['token'];
+        DB::table('packaging_options')->where('id', 1)->update(['price_minor' => 750]);
+        $this->post(route('catalog.checkout.store'), $payload)->assertRedirect(route('catalog.checkout'))
+            ->assertSessionHas('packaging_notice');
+        $this->assertDatabaseCount('customer_orders', 0);
+
+        $review = $this->get(route('catalog.checkout'))->assertOk()->assertSee('Rs. 188.50');
+        $payload['packaging'][$large] = $review->viewData('packagingOptions')[$large][1]['token'];
+        $this->post(route('catalog.checkout.store'), $payload + ['grand_total_minor' => 1, 'packaging_total_minor' => 1])
+            ->assertRedirect(route('catalog.confirmation'));
+        $this->assertDatabaseHas('customer_orders', [
+            'order_type' => 'EVENT', 'product_subtotal_minor' => 16000, 'packaging_total_minor' => 2850, 'grand_total_minor' => 18850,
+        ]);
+        $this->assertDatabaseHas('customer_order_lines', [
+            'variant_id' => $large, 'packaging_name' => 'Sharing box', 'packaging_boxes' => 3, 'packaging_capacity' => 3,
+            'packaging_unit_minor' => 750, 'packaging_charge_minor' => 2250,
+        ]);
+        $this->assertDatabaseHas('customer_order_lines', [
+            'variant_id' => $small, 'packaging_boxes' => 2, 'packaging_charge_minor' => 600,
+        ]);
+        DB::table('packaging_options')->where('id', 1)->update(['price_minor' => 100, 'name' => 'New name']);
+        $this->post(route('catalog.checkout.store'), $payload)->assertRedirect(route('catalog.confirmation'));
+        $this->assertDatabaseCount('customer_orders', 1);
+        $this->get(route('customer.orders'))->assertOk()->assertSee('Event order')->assertSee('Sharing box')->assertSee('Rs. 188.50')->assertDontSee('New name');
+    }
+
+    public function test_checkout_lists_only_active_options_assigned_to_the_exact_variant(): void
+    {
+        $this->createSchema();
+        $small = $this->createVariant('Small bun', '60', 'SMALL', '10.00');
+        $large = $this->createVariant('Large bun', '100', 'LARGE', '15.00');
+        foreach ([
+            ['Individual carton', 'INDIVIDUAL', 2000, 1, true, $small],
+            ['Sharing carton', 'BULK', 15000, 25, true, $small],
+            ['Retired carton', 'BULK', 10000, 10, false, $small],
+            ['Large-only carton', 'INDIVIDUAL', 5000, 1, true, $large],
+        ] as [$name, $kind, $price, $capacity, $active, $variant]) {
+            $id = DB::table('packaging_options')->insertGetId([
+                'name' => $name, 'kind' => $kind, 'price_minor' => $price, 'capacity' => $capacity, 'is_active' => $active,
+            ]);
+            DB::table('packaging_variants')->insert(['packaging_option_id' => $id, 'variant_id' => $variant]);
+        }
+        $this->signInAsCustomer();
+        $this->withSession(['customer_cart' => [$small => 26, $large => 2]]);
+        $page = $this->get(route('catalog.checkout'))->assertOk()
+            ->assertSee('Standard packaging — Free')->assertDontSee('26 boxes')
+            ->assertSee('Individual carton')->assertSee('Sharing carton')->assertDontSee('Retired carton');
+        $options = $page->viewData('packagingOptions');
+        $this->assertSame([0, 1, 2], array_keys($options[$small]));
+        $this->assertSame([0, 4], array_keys($options[$large]));
+        $this->assertSame(0, $options[$small][0]['price']);
+
+        $payload = $this->checkoutPayload($page->viewData());
+        $payload['packaging'][$small] = $options[$small][2]['token'];
+        $payload['checkout_lines'][$small] = 51;
+        $this->post(route('catalog.checkout.store'), $payload)->assertRedirect(route('catalog.checkout'));
+        $this->assertDatabaseCount('customer_orders', 0);
+        $this->get(route('catalog.checkout'))->assertOk()->assertSee('3 boxes · Rs. 450.00')->assertSee('Rs. 990.00');
+    }
+
+    public function test_bulk_checkout_stores_order_type_with_free_default_packaging(): void
+    {
+        $this->createSchema();
+        $variant = $this->createVariant('Bun', '60', 'BUN-60', '10.00');
+        $this->signInAsCustomer();
+        $this->withSession(['customer_cart' => [$variant => 5]]);
+        $page = $this->get(route('catalog.checkout'))->assertOk();
+        $payload = array_replace($this->checkoutPayload($page->viewData()), ['order_type' => 'BULK']);
+        $this->post(route('catalog.checkout.store'), $payload)->assertRedirect(route('catalog.confirmation'));
+        $this->assertDatabaseHas('customer_orders', ['order_type' => 'BULK', 'packaging_total_minor' => 0, 'grand_total_minor' => 5000]);
+    }
+
     private function checkoutPayload(array $viewData, ?string $submissionKey = null): array
     {
         $checkoutLines = [];
@@ -303,6 +427,8 @@ class CustomerCartCheckoutTest extends TestCase
         }
 
         return [
+            'order_type' => 'STANDARD',
+            'packaging' => array_map(fn ($options) => $options[0]['token'], app(\App\Services\CheckoutPackaging::class)->options(array_keys($checkoutLines))),
             'customer_name' => 'Local Customer',
             'customer_phone' => '+15551234567',
             'submission_key' => $submissionKey ?? $viewData['submissionKey'],
@@ -397,6 +523,7 @@ class CustomerCartCheckoutTest extends TestCase
 
         $migration = require base_path('database/migrations/2026_12_08_000000_add_customer_profiles_and_links.php');
         $migration->up();
+        (require database_path('migrations/2026_12_10_000000_add_order_types_and_packaging.php'))->up();
     }
 
     private function signInAsCustomer(): void

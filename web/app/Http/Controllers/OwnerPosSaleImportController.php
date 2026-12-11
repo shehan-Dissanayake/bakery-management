@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Support\OnlineOrderType;
 use App\Services\PosSaleRecorder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -86,18 +87,14 @@ class OwnerPosSaleImportController extends Controller
                 $websiteOrder = DB::table('customer_orders')
                     ->where('order_reference', $websiteOrderReference)
                     ->lockForUpdate()
-                    ->first([
-                        'order_id',
-                        'order_reference',
-                        'status',
-                        'fulfilling_outlet_id',
-                    ]);
+                    ->first();
 
                 if ($websiteOrder === null) {
                     throw ValidationException::withMessages([
                         'website_order_reference' => 'Select an existing confirmed website order.',
                     ]);
                 }
+                OnlineOrderType::requireOutletStock($websiteOrder, 'website_order_reference');
 
                 $websiteOrderLines = DB::table('customer_order_lines')
                     ->where('order_id', $websiteOrder->order_id)

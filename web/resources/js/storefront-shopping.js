@@ -38,6 +38,79 @@ if (mobileNavigation) {
 
 const cartForms = document.querySelectorAll('[data-add-to-cart]');
 
+const packagingCheckout = document.querySelector('[data-packaging-checkout]');
+
+if (packagingCheckout) {
+    const rows = [...packagingCheckout.querySelectorAll('[data-packaging-line]')];
+    const packagingTotal = document.querySelector('[data-packaging-total]');
+    const productSubtotal = document.querySelector('[data-product-subtotal]');
+    const grandTotal = document.querySelector('[data-order-grand-total]');
+    const applyPackaging = packagingCheckout.querySelector('[data-apply-packaging]');
+    const format = new Intl.NumberFormat('en-LK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const money = (minor) => 'Rs. ' + format.format(minor / 100);
+
+    function recalculate() {
+        let charges = 0;
+        let products = 0;
+        const tokens = [];
+        for (const row of rows) {
+            const option = row.querySelector('[data-option]:checked');
+            tokens.push(option.value);
+            const quantityInput = row.querySelector('[data-checkout-quantity]');
+            const quantity = quantityInput.validity.valid ? Number(quantityInput.value) : 0;
+            const lineTotal = Math.round(Number(row.dataset.unitPrice) * 100) * quantity;
+            const boxes = Math.ceil(quantity / Number(option.dataset.capacity));
+            const charge = boxes * Number(option.dataset.price);
+            const lineCharge = row.querySelector('[data-packaging-charge]');
+            const freeStandard = option.dataset.kind === 'STANDARD';
+            const chargeText = boxes + (boxes === 1 ? ' box · ' : ' boxes · ') + money(charge);
+            lineCharge.hidden = freeStandard;
+            lineCharge.textContent = freeStandard ? '' : chargeText;
+            document.querySelector('[data-summary-packaging="' + row.dataset.variant + '"]').textContent =
+                option.dataset.name + ' · ' + (freeStandard ? 'Free' : chargeText);
+            row.querySelector('[data-quantity-step="-1"]').disabled = quantity <= Number(quantityInput.min);
+            row.querySelector('[data-quantity-step="1"]').disabled = quantity >= Number(quantityInput.max);
+            document.querySelector('[data-summary-product="' + row.dataset.variant + '"]').textContent = money(lineTotal);
+            document.querySelector('[data-summary-quantity="' + row.dataset.variant + '"]').textContent = quantity;
+            charges += charge;
+            products += lineTotal;
+        }
+        packagingCheckout.elements.packaging_preview.value = tokens.join('|');
+        productSubtotal.textContent = money(products);
+        packagingTotal.textContent = money(charges);
+        grandTotal.textContent = money(products + charges);
+        const type = packagingCheckout.querySelector('[name="order_type"]:checked');
+        document.querySelector('[data-summary-type]').textContent = type
+            ? type.value[0] + type.value.slice(1).toLowerCase() + ' order'
+            : 'Choose an order type';
+    }
+
+    applyPackaging.querySelector('select').addEventListener('change', (event) => {
+        const id = event.target.value;
+        if (id === '') return;
+        for (const row of rows) {
+            const match = [...row.querySelectorAll('[data-option]')].find((option) => option.dataset.option === id);
+            if (match) match.checked = true;
+        }
+        event.target.value = '';
+        recalculate();
+    });
+    packagingCheckout.addEventListener('change', recalculate);
+    packagingCheckout.addEventListener('input', recalculate);
+    for (const button of packagingCheckout.querySelectorAll('[data-quantity-step]')) {
+        button.hidden = false;
+        button.addEventListener('click', () => {
+            const input = button.closest('[data-packaging-line]').querySelector('[data-checkout-quantity]');
+            if (button.dataset.quantityStep === '1') input.stepUp();
+            else input.stepDown();
+            recalculate();
+        });
+    }
+    applyPackaging.hidden = false;
+    document.querySelector('[data-place-order]').hidden = false;
+    recalculate();
+}
+
 if (cartForms.length && 'fetch' in window) {
     let cartQueue = Promise.resolve();
     let pendingAdds = 0;

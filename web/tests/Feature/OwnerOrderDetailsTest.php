@@ -723,6 +723,29 @@ class OwnerOrderDetailsTest extends TestCase
             ->assertDontSee('Confirm order and reserve stock');
     }
 
+    public function test_bulk_and_event_orders_cannot_reserve_or_fulfill_outlet_stock(): void
+    {
+        $fixture = $this->receivingFixture();
+        Schema::table('customer_orders', fn (Blueprint $table) => $table->string('order_type')->default('STANDARD'));
+        $outlet = $this->createOutlet('Confirmation Outlet');
+        $this->createReceivedBatch($fixture, $outlet, 10, today()->addDays(5)->toDateString());
+        $reference = $fixture['order_reference'];
+        $details = route('owner.orders.show', $reference);
+        $this->actingAs($this->owner())->from($details);
+
+        foreach (['BULK', 'EVENT'] as $type) {
+            DB::table('customer_orders')->where('order_reference', $reference)->update(['status' => 'SUBMITTED', 'order_type' => $type]);
+            $this->get($details)->assertOk()->assertSee('Supplier allocation is required')
+                ->assertDontSee('Confirm order and reserve stock');
+            $this->post(route('owner.orders.confirm', $reference), ['outlet_id' => $outlet])->assertSessionHasErrors('order');
+            DB::table('customer_orders')->where('order_reference', $reference)->update(['status' => 'CONFIRMED', 'fulfilling_outlet_id' => $outlet]);
+            $this->post(route('owner.orders.fulfill', $reference))->assertSessionHasErrors('fulfillment');
+        }
+
+        $this->assertDatabaseCount('stock_reservations', 0);
+        $this->assertDatabaseCount('stock_movements', 0);
+    }
+
     public function test_confirmation_requires_an_active_selected_outlet(): void
     {
         $fixture = $this->receivingFixture();
